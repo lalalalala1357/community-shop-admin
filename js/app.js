@@ -1,3 +1,5 @@
+import { uploadProductImage, uploadProductImages, resizeDataUrl, fitImage } from './services/image-client.js';
+import { validateImages } from './services/image-policy.js';
 import {
   auth,
   db,
@@ -18,8 +20,15 @@ import {
   limit,
   startAfter,
   serverTimestamp,
+  writeBatch,
   runTransaction
 } from "./firebase.js";
+import { authorizeAdmin, updateAdminOrder, reconcileOrder, issueOrderAccess, cashReport, cashOperation } from "./services/commerce-api.js";
+import { paymentLabel, paymentMethodLabel } from './services/payment-core.js';
+import { cashActions, openCashDialog, paymentBadge } from './ui/cash-operations.js';
+import { commerceConfig, useEmulators } from "./commerce-config.js";
+import './ui/commerce-status.js';
+import { csvCell } from './services/csv-core.js';
 
 const $ = (selector, scope = document) => scope.querySelector(selector);
 const $$ = (selector, scope = document) => [...scope.querySelectorAll(selector)];
@@ -82,7 +91,7 @@ function getParam(name) {
 
 function statusBadge(status) {
   const normalizedStatus = normalizeOrderStatus(status);
-  return `<span class="status status-${statusMap[normalizedStatus] || "blue"}">${normalizedStatus}</span>`;
+  return `<span class="status status-${statusMap[normalizedStatus] || "blue"}">${escapeHtml(normalizedStatus)}</span>`;
 }
 
 function placeholderImage(name = "社區團購") {
@@ -92,7 +101,7 @@ function placeholderImage(name = "社區團購") {
 }
 
 function normalizeProduct(id, data) {
-  const product = { id, soldCount: 0, stockLimit: 0, stockUnlimited: false, isActive: true, category: "其他", saleStart: "", saleEnd: "", imageUrl: "", imageUrls: [], ...data };
+  const product = { soldCount: 0, stockLimit: 0, stockUnlimited: false, isActive: true, category: "其他", saleStart: "", saleEnd: "", imageUrl: "", imageUrls: [], ...data, id };
   product.hasEmbeddedImages = Array.isArray(data.imageUrls) && data.imageUrls.some(Boolean);
   const imageUrls = Array.isArray(product.imageUrls) ? product.imageUrls.filter(Boolean) : [];
   product.imageUrls = imageUrls.length ? imageUrls : (product.imageUrl ? [product.imageUrl] : []);
@@ -124,7 +133,8 @@ function normalizeAnnouncement(id, data) {
     type: "一般公告",
     isActive: true,
     pinned: false,
-    ...data
+    ...data,
+    id
   };
 }
 
@@ -149,7 +159,8 @@ function normalizeWish(id, data) {
     groupProductId: "",
     status: "",
     isActive: true,
-    ...data
+    ...data,
+    id
   };
 }
 
@@ -381,7 +392,7 @@ function productMainImage(product) {
 }
 
 function productPublicUrl(productId) {
-  return new URL(`product.html?id=${encodeURIComponent(productId || "")}`, "https://lalalalala1357.github.io/community-shop/").href;
+  return new URL(`product.html?id=${encodeURIComponent(productId || "")}`, commerceConfig.publicSiteBaseUrl || "https://lalalalala1357.github.io/community-shop/").href;
 }
 
 async function loadProductImages(product) {
@@ -400,14 +411,14 @@ function productGallery(product) {
     <div class="product-gallery" data-gallery>
       <div class="product-slider" data-slider>
         ${images.map((url, index) => `
-          <img class="product-image" src="${url}" alt="${escapeHtml(product.name)} ${index + 1}" ${index ? "loading=\"lazy\"" : ""} decoding="async">
+          <img class="product-image" src="${escapeHtml(url)}" alt="${escapeHtml(product.name)} ${index + 1}" ${index ? "loading=\"lazy\"" : ""} decoding="async">
         `).join("")}
       </div>
       ${images.length > 1 ? `
         <button class="gallery-arrow gallery-prev" type="button" data-gallery-prev aria-label="上一張">‹</button>
         <button class="gallery-arrow gallery-next" type="button" data-gallery-next aria-label="下一張">›</button>
         <div class="product-thumbs">
-          ${images.map((url, index) => `<button class="gallery-thumb ${index === 0 ? "active" : ""}" type="button" data-gallery-index="${index}" aria-label="第 ${index + 1} 張圖片"><img src="${url}" alt="${escapeHtml(product.name)} ${index + 1}" loading="lazy" decoding="async"></button>`).join("")}
+          ${images.map((url, index) => `<button class="gallery-thumb ${index === 0 ? "active" : ""}" type="button" data-gallery-index="${index}" aria-label="第 ${index + 1} 張圖片"><img src="${escapeHtml(url)}" alt="${escapeHtml(product.name)} ${index + 1}" loading="lazy" decoding="async"></button>`).join("")}
         </div>
       ` : ""}
     </div>
@@ -464,7 +475,7 @@ function productCard(product) {
   return `
     <article class="card product-card">
       <a class="product-card-media" href="product.html?id=${encodeURIComponent(product.id)}">
-        <img src="${productMainImage(product)}" alt="${escapeHtml(product.name)}" loading="lazy" decoding="async">
+        <img src="${escapeHtml(productMainImage(product))}" alt="${escapeHtml(product.name)}" loading="lazy" decoding="async">
         ${productDeadlineBadge(product) ? `<div class="product-card-badge">${productDeadlineBadge(product)}</div>` : ""}
       </a>
       <div class="product-card-body">
@@ -519,7 +530,7 @@ function hotProductCard(product, index) {
   return `
     <article class="card rank-card">
       <a class="rank-card-media" href="product.html?id=${encodeURIComponent(product.id)}">
-        <img src="${productMainImage(product)}" alt="${escapeHtml(product.name)}" loading="lazy" decoding="async">
+        <img src="${escapeHtml(productMainImage(product))}" alt="${escapeHtml(product.name)}" loading="lazy" decoding="async">
         <span class="rank-badge">第 ${index + 1} 名</span>
       </a>
       <div class="rank-card-body">
@@ -538,7 +549,7 @@ function hotProductCard(product, index) {
 function endingProductCard(product) {
   return `
     <article class="card ending-card">
-      <img src="${productMainImage(product)}" alt="${escapeHtml(product.name)}" loading="lazy" decoding="async">
+      <img src="${escapeHtml(productMainImage(product))}" alt="${escapeHtml(product.name)}" loading="lazy" decoding="async">
       <div>
         <div class="pill-row">
           ${productDeadlineBadge(product)}
@@ -639,7 +650,7 @@ async function publicProductCategories() {
 
 function renderCategoryFilter(categoryFilter, categories, selectedCategory, onChange) {
   categoryFilter.dataset.selectedCategory = selectedCategory;
-  categoryFilter.innerHTML = categories.map(category => `<button class="chip ${category === selectedCategory ? "active" : ""}" type="button" data-category="${category}">${category}</button>`).join("");
+  categoryFilter.innerHTML = categories.map(category => `<button class="chip ${category === selectedCategory ? "active" : ""}" type="button" data-category="${escapeHtml(category)}">${escapeHtml(category)}</button>`).join("");
   $$(".chip", categoryFilter).forEach(button => button.addEventListener("click", () => onChange(button.dataset.category)));
 }
 
@@ -852,7 +863,7 @@ async function initProductDetail() {
 async function findOrderById(orderId) {
   if (!orderId) return null;
   const snap = await getDoc(doc(db, "orders", orderId));
-  return snap.exists() ? normalizeOrder(snap.data()) : null;
+  return snap.exists() ? normalizeOrder({ ...snap.data(), orderId: snap.id }) : null;
 }
 
 function publicOrderLookupId(orderId) {
@@ -971,13 +982,11 @@ async function findPublicOrdersByPhone(phone) {
   if (!phone) return [];
   const hash = await phoneHash(phone);
   const snap = await getDocs(query(collection(db, "publicOrders"), where("phoneHash", "==", hash)));
-  return snap.docs.map(item => normalizeOrder(item.data())).sort(sortByCreatedDesc);
+  return snap.docs.map(item => normalizeOrder({ ...item.data(), orderId: item.id })).sort(sortByCreatedDesc);
 }
 
 async function syncPublicOrder(order) {
-  if (!order?.orderId || !order?.phone) return;
-  await setDoc(doc(db, "publicOrders", publicOrderLookupId(order.orderId)), publicOrderPayload(order, await phoneHash(order.phone)), { merge: true });
-  await deleteDoc(doc(db, "publicOrders", `${encodeURIComponent(order.orderId)}_${encodeURIComponent(order.phone)}`)).catch(() => {});
+  if (order?.orderId) await reconcileOrder(order.orderId);
 }
 
 function orderSummary(order, options = {}) {
@@ -987,25 +996,32 @@ function orderSummary(order, options = {}) {
       ${isAdmin ? `
         <div class="detail-title-row">
           <div class="detail-title-main">
-            <h2>${order.orderId}</h2>
+            <h2>${escapeHtml(order.orderId)}</h2>
             <button class="btn secondary inline" id="editOrderDetailBtn" type="button">修改訂單</button>
           </div>
           ${statusBadge(order.status)}
         </div>
-      ` : `<h2>${order.orderId}</h2>`}
+      ` : `<h2>${escapeHtml(order.orderId)}</h2>`}
       <div class="info-list">
-        <div class="info-row"><span>商品名稱</span><strong>${order.productName}</strong></div>
-        <div class="info-row"><span>數量</span><strong>${order.quantity}</strong></div>
+        <div class="info-row"><span>商品名稱</span><strong>${escapeHtml(order.productName)}</strong></div>
+        <div class="info-row"><span>數量</span><strong>${escapeHtml(order.quantity)}</strong></div>
         <div class="info-row"><span>總金額</span><strong>${money(order.totalAmount)}</strong></div>
+        <div class="info-row"><span>付款狀態</span><strong>${paymentBadge(order)}</strong></div>
+        <div class="info-row"><span>付款方式</span><strong>${escapeHtml(paymentMethodLabel(order))}</strong></div>
+        ${order.paidAmount !== undefined ? `<div class="info-row"><span>實收訂單金額</span><strong>${money(order.paidAmount)}</strong></div>` : ""}
+        ${order.refundAt ? `<div class="info-row"><span>已退現金／時間</span><strong>${money(order.refundAmount)} · ${dateText(order.refundAt)}</strong></div>` : ""}
+        ${isAdmin ? `<div class="info-row"><span>付款方式／時間</span><strong>${escapeHtml(order.paymentMethod || "未記錄")} · ${dateText(order.paymentAt)}</strong></div>` : ""}
         ${isAdmin ? "" : `<div class="info-row"><span>狀態</span><strong>${statusBadge(order.status)}</strong></div>`}
         <div class="info-row"><span>取貨時間</span><strong>${dateText(order.pickupTime)}</strong></div>
-        <div class="info-row"><span>取貨地點</span><strong>${order.pickupLocation || "-"}</strong></div>
+        <div class="info-row"><span>取貨地點</span><strong>${escapeHtml(order.pickupLocation || "-")}</strong></div>
         <div class="info-row"><span>下單時間</span><strong>${orderDateText(order)}</strong></div>
-        <div class="info-row"><span>客人備註</span><strong>${order.note || "-"}</strong></div>
-        ${isAdmin ? `<div class="info-row"><span>管理員備註</span><strong>${order.adminNote || "-"}</strong></div>` : ""}
+        <div class="info-row"><span>客人備註</span><strong>${escapeHtml(order.note || "-")}</strong></div>
+        ${isAdmin ? `<div class="info-row"><span>管理員備註</span><strong>${escapeHtml(order.adminNote || "-")}</strong></div>` : ""}
       </div>
       ${cancelRequestInfo(order)}
+      ${isAdmin ? cashActions(order) : ""}
       ${isAdmin ? adminCancelButton(order) : cancelRequestButton(order)}
+      ${isAdmin ? `<button class="btn secondary" id="issueOrderAccessBtn" type="button">產生客人查詢碼</button><button class="btn secondary" id="repairOrderSummaryBtn" type="button">修復訂單摘要</button>` : ""}
     </div>
   `;
 }
@@ -1062,8 +1078,8 @@ function successOrderSummary(order) {
 
 function cancelRequestInfo(order) {
   if (order.cancelApproved) return `<p class="notice">取消已同意，此訂單已取消。</p>`;
-  if (order.cancelRejected) return `<p class="notice">取消申請已被拒絕：${order.cancelRejectReason || "未填寫原因"}</p>`;
-  if (order.cancelRequested) return `<p class="notice">取消申請審核中：${order.cancelReason || "未填寫原因"}</p>`;
+  if (order.cancelRejected) return `<p class="notice">取消申請已被拒絕：${escapeHtml(order.cancelRejectReason || "未填寫原因")}</p>`;
+  if (order.cancelRequested) return `<p class="notice">取消申請審核中：${escapeHtml(order.cancelReason || "未填寫原因")}</p>`;
   return "";
 }
 
@@ -1073,7 +1089,7 @@ function cancelRequestButton(order) {
 
 function adminCancelButton(order) {
   if (order.status === "已取消") return "";
-  return `<button class="btn danger" id="adminCancelOrderBtn" data-id="${order.orderId}">取消訂單</button>`;
+  return `<button class="btn danger" id="adminCancelOrderBtn" data-id="${escapeHtml(order.orderId)}">${order.status === "已取貨" || order.pickupAt ? "登記退貨／退款" : "取消訂單"}</button>`;
 }
 
 async function initOrderSuccess() {
@@ -1094,12 +1110,50 @@ async function initOrderDetail() {
       const order = await findOrderById(getParam("id"));
       $("#orderDetail").innerHTML = order ? orderSummary(order, { admin: true }) : `<div class="notice">找不到訂單</div>`;
       $("#adminCancelOrderBtn")?.addEventListener("click", async () => {
-        if (!order || !confirm("確認直接取消此訂單？商品已售數量會同步扣回。")) return;
-        await cancelOrderWithStock(order, { cancelRequested: false });
-        alert("訂單已取消。");
-        location.reload();
+        if (!order || !confirm(order.status === "已取貨" || order.pickupAt ? "商品已交付。此操作只登記取消／待退款，不會回補可賣量；確認實物退回且可再販售後，請另行確認回庫。" : `確認取消 ${order.orderId} 並釋放預留數量？${order.paymentStatus === "已收款" ? "已收款訂單將標示待退款，不會自動退款。" : ""}`)) return;
+        try { await cancelOrderWithStock(order, { cancelRequested: false }); alert("訂單已取消。"); location.reload(); }
+        catch (error) { alert(error.message); }
       });
+      if (order?.stockDisposition) {
+        const notice = document.createElement("p"); notice.className = "notice";
+        notice.textContent = order.stockDisposition === "awaiting-return" ? "實物退貨待核對：退款不會自動回補可賣量。確認商品已完整退回且可販售後，再確認回庫。" : "已確認實物退貨回庫；原收款與退款紀錄保留。";
+        $("#orderDetail").append(notice);
+      }
+      if (order?.status === "已取消" && order.stockDisposition === "awaiting-return") {
+        const action = document.createElement("button"); action.id = "restockReturnBtn"; action.type = "button"; action.className = "btn secondary"; action.textContent = "確認退貨回庫";
+        $("#orderDetail").append(action);
+        let requestId, submittedReason, reloadRequired = false;
+        action.addEventListener("click", async () => {
+          if (reloadRequired) { location.reload(); return; }
+          if (!requestId) {
+            if (!confirm("請確認商品已實際退回、數量完整且可再次販售。退款本身不代表商品可回庫。確定回補可賣量？")) return;
+            const reason = prompt("請填寫回庫原因與核對結果（必填）"); if (!reason?.trim()) return;
+            submittedReason = reason.trim(); requestId = crypto.randomUUID();
+          }
+          action.disabled = true;
+          try { await cashOperation(order, "restockReturn", requestId, { reason: submittedReason, confirmReturnReceived: true, confirmResellable: true }); location.reload(); }
+          catch (error) {
+            reloadRequired = ["aborted", "failed-precondition"].includes(error.code);
+            if (reloadRequired) action.textContent = "重新載入最新訂單";
+            alert(error.message + (reloadRequired ? "" : "；若結果不明，請使用此按鈕重試同一操作。")); action.disabled = false;
+          }
+        });
+      }
+      $("#cashPickupBtn")?.addEventListener("click", () => openCashDialog(order, { onComplete: () => location.reload() }));
+      $("#cashRefundBtn")?.addEventListener("click", () => openCashDialog(order, { operation: "cashRefund", onComplete: () => location.reload() }));
       $("#editOrderDetailBtn")?.addEventListener("click", () => openOrderEditModal(order));
+      $("#issueOrderAccessBtn")?.addEventListener("click", async () => {
+        if (!confirm("請先確認客人身分。產生新查詢碼會使舊查詢碼失效，確定繼續？")) return;
+        try {
+          const access = await issueOrderAccess(order.orderId);
+          await copyText(`訂單編號：${access.orderId}\n查詢碼：${access.accessToken}\n請妥善保管查詢碼，勿公開分享。`);
+          alert("查詢碼已複製，請透過已核對的聯絡方式交給客人。");
+        } catch (error) { alert(error.message); }
+      });
+      $("#repairOrderSummaryBtn")?.addEventListener("click", async () => {
+        try { await reconcileOrder(order.orderId); alert("訂單摘要已同步。"); }
+        catch (error) { alert(error.message); }
+      });
     });
     return;
   }
@@ -1218,7 +1272,7 @@ async function findOrdersByCustomerId(customerId) {
   ]);
   const ordersById = new Map();
   [...customerSnap.docs, ...phoneSnap.docs].forEach(item => {
-    const order = normalizeOrder(item.data());
+    const order = normalizeOrder({ ...item.data(), orderId: item.id });
     ordersById.set(order.orderId, order);
   });
   return [...ordersById.values()];
@@ -1257,20 +1311,33 @@ function historyOrderCompactCard(order) {
   `;
 }
 
+function workspaceFor(record, view) {
+  if (Number(record?.schemaVersion || 0) < 3) return false;
+  const query = new URLSearchParams({ view, store: record.storeId || 'main' });
+  if (useEmulators) query.set('emulator', '1');
+  location.href = `admin-workspace.html?${query}`; return true;
+}
+
 function requireAdmin(callback) {
-  onAuthStateChanged(auth, user => {
+  onAuthStateChanged(auth, async user => {
     if (!user) {
-      location.href = "admin-login.html";
+      location.href = `admin-login.html${useEmulators ? "?emulator=1" : ""}`;
       return;
     }
-    callback(user);
+    try { const session = await authorizeAdmin();
+      if (session.role !== 'owner' || !session.storeIds?.includes('*')) { location.replace(`admin-workspace.html${useEmulators ? '?emulator=1' : ''}`); return; }
+      await callback(user); }
+    catch (error) {
+      const main = document.querySelector("main");
+      if (main) main.replaceChildren(Object.assign(document.createElement("p"), { className: "notice", textContent: error.message }));
+    }
   });
 }
 
 function initLogout() {
   $$(".logoutBtn").forEach(button => button.addEventListener("click", async () => {
     await signOut(auth);
-    location.href = "admin-login.html";
+    location.href = `admin-login.html${useEmulators ? "?emulator=1" : ""}`;
   }));
 }
 
@@ -1280,7 +1347,8 @@ function initLogin() {
     const form = new FormData(event.currentTarget);
     try {
       await signInWithEmailAndPassword(auth, form.get("email"), form.get("password"));
-      location.href = "admin.html";
+      await authorizeAdmin();
+      location.href = `admin-workspace.html${useEmulators ? "?emulator=1" : ""}`;
     } catch (error) {
       console.error("Login failed", error);
       alert(`登入失敗：${error.code || error.message || "請確認 Email 與密碼。"}`);
@@ -1298,26 +1366,27 @@ async function syncExpiredProducts(productDocs) {
   const updates = productDocs
     .map(item => ({ id: item.id, ...item.data() }))
     .filter(product => product.isActive !== false && ((product.saleEnd && new Date(product.saleEnd) < now) || (product.deadline && new Date(product.deadline) < now)))
-    .map(product => updateDoc(doc(db, "products", product.id), { isActive: false, updatedAt: serverTimestamp() }));
+    .filter(product => Number(product.schemaVersion || 0) < 3).map(product => updateDoc(doc(db, "products", product.id), { isActive: false, updatedAt: serverTimestamp() }));
   if (!updates.length) return 0;
   await Promise.allSettled(updates);
   return updates.length;
 }
 
 async function allOrders() {
-  const snap = await getDocs(collection(db, "orders"));
-  await syncExpiredPickupOrders(snap.docs);
-  return snap.docs.map(item => normalizeOrder(item.data())).sort(sortByCreatedDesc);
+  let snap = await getDocs(collection(db, "orders"));
+  if (await syncExpiredPickupOrders(snap.docs)) snap = await getDocs(collection(db, "orders"));
+  return snap.docs.map(item => normalizeOrder({ ...item.data(), orderId: item.id })).sort(sortByCreatedDesc);
 }
 
 async function syncExpiredPickupOrders(orderDocs) {
   const updates = orderDocs
     .map(item => ({ id: item.id, ...item.data() }))
     .filter(order => !["已取貨", "已取消", "未取貨"].includes(order.status) && isPastPickupDate(order.pickupTime))
-    .map(order => updateDoc(doc(db, "orders", order.id), { status: "未取貨", updatedAt: serverTimestamp() }));
+    .map(order => updateAdminOrder(order, { status: "未取貨" }));
 
   if (!updates.length) return;
-  await Promise.allSettled(updates);
+  await Promise.all(updates);
+  return updates.length;
 }
 
 function sortByCreatedDesc(a, b) {
@@ -1336,13 +1405,17 @@ async function initDashboard() {
   requireAdmin(async () => {
     const [products, orders] = await Promise.all([allProducts(), allOrders()]);
     const todayOrders = orders.filter(order => isToday(order.createdAt));
-    const todayRevenue = todayOrders
-      .filter(order => order.status !== "已取消")
-      .reduce((sum, order) => sum + Number(order.totalAmount || 0), 0);
     $("#totalProducts").textContent = products.length;
     $("#totalOrders").textContent = orders.length;
     $("#todayOrders").textContent = todayOrders.length;
-    $("#todayRevenue").textContent = money(todayRevenue);
+    try {
+      const report = await cashReport();
+      for (const [id, field] of Object.entries({ todayRevenue: "todayOrderAmount", todayCollected: "todayCollected", unpaidAmount: "unpaidAmount", pendingRefundAmount: "pendingRefundAmount", todayRefunded: "todayRefunded", todayNetCash: "todayNetCash" })) $("#" + id).textContent = money(report[field]);
+      $("#cashReportNotice").textContent = `收現與退款依台灣時間的實際交易日統計。${report.unrecordedCount ? `另有 ${report.unrecordedCount} 筆付款未記錄，不推定為未付或已付。` : ""}${report.dataGaps ? `有 ${report.dataGaps} 筆收款資料不完整，請人工核對。` : ""}`;
+    } catch (error) {
+      for (const id of ["todayRevenue", "todayCollected", "unpaidAmount", "pendingRefundAmount", "todayRefunded", "todayNetCash"]) $("#" + id).textContent = "無法取得";
+      $("#cashReportNotice").textContent = `收款統計讀取失敗：${error.message}`;
+    }
     $("#pickupOrders").textContent = orders.filter(order => order.status === "可取貨").length;
     $("#recentOrdersList").innerHTML = sortOrders(orders, "latest").slice(0, 5).map(dashboardOrderItem).join("") || `<div class="empty">尚無訂單</div>`;
     $("#dashboardHotProducts").innerHTML = sortProducts(products, "popular").slice(0, 3).map(dashboardProductItem).join("") || `<div class="empty">尚無商品排行</div>`;
@@ -1409,10 +1482,10 @@ function productForm(product = {}, categories = []) {
   const selectedCategory = product.category || "其他";
   return `
     <form class="form" id="productForm">
-      <input type="hidden" name="id" value="${product.id || ""}">
+      <input type="hidden" name="id" value="${escapeHtml(product.id || "")}">
       <input type="hidden" name="sourceWishId" value="${escapeHtml(product.sourceWishId || "")}">
       <div class="field"><label>商品名稱</label><input name="name" value="${escapeHtml(product.name || "")}" required></div>
-      <div class="field"><label>價格</label><input name="price" type="number" min="0" value="${product.price || ""}" required></div>
+      <div class="field"><label>價格</label><input name="price" type="number" min="0" step="0.01" value="${escapeHtml(product.price || "")}" required></div>
       <div class="field category-field">
         <label>分類標籤</label>
         <select name="category">${categories.map(category => `<option value="${escapeHtml(category)}" ${category === selectedCategory ? "selected" : ""}>${escapeHtml(category)}</option>`).join("")}</select>
@@ -1420,12 +1493,12 @@ function productForm(product = {}, categories = []) {
       </div>
       <div class="field"><label>規格</label><input name="spec" value="${escapeHtml(product.spec || "")}" required></div>
       <div class="field"><label>描述</label><textarea name="description">${escapeHtml(product.description || "")}</textarea></div>
-      <div class="field"><label>商品圖片（可上傳多張）</label><input name="images" type="file" accept="image/*" multiple></div>
-      ${product.imageUrls?.length ? `<div class="field"><label>目前圖片</label><div class="form-image-grid">${product.imageUrls.map((url, index) => `<img class="form-image-preview" src="${url}" alt="${escapeHtml(product.name || "商品圖片")} ${index + 1}">`).join("")}</div></div>` : ""}
+      <div class="field"><label>商品圖片（最多 4 張，會自動壓縮）</label><input name="images" type="file" accept="image/jpeg,image/png,image/webp" multiple></div>
+      ${product.imageUrls?.length ? `<div class="field"><label>目前圖片</label><div class="form-image-grid">${product.imageUrls.map((url, index) => `<img class="form-image-preview" src="${escapeHtml(url)}" alt="${escapeHtml(product.name || "商品圖片")} ${index + 1}">`).join("")}</div></div>` : ""}
       <div class="field"><label>截單時間</label><input name="deadline" type="datetime-local" value="${toLocalInput(product.deadline)}" required></div>
       <div class="field"><label>取貨時間</label><input name="pickupTime" type="datetime-local" value="${toLocalInput(product.pickupTime)}" required></div>
       <div class="field"><label>取貨地點</label><input name="pickupLocation" value="${escapeHtml(product.pickupLocation || "")}" required></div>
-      <div class="field"><label>限量數量（選填）</label><input name="stockLimit" type="number" min="1" value="${isProductUnlimited(product) ? "" : product.stockLimit || ""}" placeholder="空白代表不限量"></div>
+      <div class="field"><label>限量數量（選填）</label><input name="stockLimit" type="number" min="1" value="${isProductUnlimited(product) ? "" : escapeHtml(product.stockLimit || "")}" placeholder="空白代表不限量"></div>
       <div class="field"><label>開始販售（選填）</label><input name="saleStart" type="datetime-local" value="${toLocalInput(product.saleStart)}"></div>
       <div class="field"><label>結束販售（選填）</label><input name="saleEnd" type="datetime-local" value="${toLocalInput(product.saleEnd)}"></div>
       <div class="field"><label>是否上架</label><select name="isActive"><option value="true" ${product.isActive !== false ? "selected" : ""}>上架</option><option value="false" ${product.isActive === false ? "selected" : ""}>下架</option></select></div>
@@ -1436,47 +1509,10 @@ function productForm(product = {}, categories = []) {
 
 function toLocalInput(value) {
   if (!value) return "";
-  const date = new Date(value);
+  const date = value?.toDate ? value.toDate() : new Date(value);
+  if (!Number.isFinite(date.getTime())) return "";
   date.setMinutes(date.getMinutes() - date.getTimezoneOffset());
   return date.toISOString().slice(0, 16);
-}
-
-async function uploadProductImage(file) {
-  if (!file || !file.size) return "";
-  return compressImageToDataUrl(file);
-}
-
-async function uploadProductImages(files) {
-  const imageFiles = [...files].filter(file => file?.size);
-  return Promise.all(imageFiles.map(uploadProductImage));
-}
-
-function compressImageToDataUrl(file, maxSize = 720, quality = 0.68) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      resizeDataUrl(reader.result, maxSize, quality).then(resolve).catch(reject);
-    };
-    reader.onerror = reject;
-    reader.readAsDataURL(file);
-  });
-}
-
-function resizeDataUrl(dataUrl, maxSize = 360, quality = 0.62) {
-  return new Promise((resolve, reject) => {
-    const image = new Image();
-    image.onload = () => {
-      const scale = Math.min(maxSize / image.width, maxSize / image.height, 1);
-      const canvas = document.createElement("canvas");
-      canvas.width = Math.round(image.width * scale);
-      canvas.height = Math.round(image.height * scale);
-      const context = canvas.getContext("2d");
-      context.drawImage(image, 0, 0, canvas.width, canvas.height);
-      resolve(canvas.toDataURL("image/jpeg", quality));
-    };
-    image.onerror = reject;
-    image.src = dataUrl;
-  });
 }
 
 async function productThumbnailUrl(imageUrl) {
@@ -1501,21 +1537,17 @@ async function initAdminProducts() {
     let productStatusFilter = "";
 
     const optimizeProductImages = async products => {
-      const targets = products.filter(product => product.id && product.imageUrls?.length && (product.hasEmbeddedImages || product.imageStorageVersion !== 2));
+      const targets = products.filter(product => Number(product.schemaVersion || 0) < 3 && product.id && product.imageUrls?.length && (product.hasEmbeddedImages || product.imageStorageVersion !== 2));
       await Promise.allSettled([...new Set(products.map(product => product.category || "其他"))].map(saveProductCategory));
       await Promise.allSettled(targets.map(async product => {
         const imageUrls = product.imageUrls.filter(Boolean);
         if (!imageUrls.length) return;
+        validateImages(imageUrls);
         const thumbnailUrl = await productThumbnailUrl(imageUrls[0]);
-        await Promise.all([
-          setDoc(doc(db, "productImages", product.id), { productId: product.id, imageUrls, updatedAt: serverTimestamp() }, { merge: true }),
-          updateDoc(doc(db, "products", product.id), {
-            imageUrl: thumbnailUrl,
-            imageUrls: deleteField(),
-            imageStorageVersion: 2,
-            updatedAt: serverTimestamp()
-          })
-        ]);
+        const batch = writeBatch(db);
+        batch.set(doc(db, "productImages", product.id), { productId: product.id, imageUrls, updatedAt: serverTimestamp() }, { merge: true });
+        batch.update(doc(db, "products", product.id), { imageUrl: thumbnailUrl, imageUrls: deleteField(), imageStorageVersion: 2, updatedAt: serverTimestamp() });
+        await batch.commit();
       }));
       return targets.length;
     };
@@ -1568,7 +1600,7 @@ async function initAdminProducts() {
         const needsReopen = productNeedsReopen(product);
         return `
         <tr class="${needsReopen ? "highlight-row" : ""}">
-          <td><img class="table-thumb" src="${productMainImage(product)}" alt="${escapeHtml(product.name || "商品")}"></td>
+          <td><img class="table-thumb" src="${escapeHtml(productMainImage(product))}" alt="${escapeHtml(product.name || "商品")}"></td>
           <td><strong>${escapeHtml(product.name)}</strong><br><span class="meta">${escapeHtml(product.spec || "無規格")}</span>${needsReopen ? `<br><span class="meta">前台目前不顯示</span>` : ""}</td>
           <td><span class="pill">${escapeHtml(product.category || "其他")}</span></td>
           <td>${money(product.price)}</td>
@@ -1577,11 +1609,11 @@ async function initAdminProducts() {
           <td>${dateText(product.updatedAt)}</td>
           <td><span class="status status-${status.color}">${status.label}</span></td>
           <td>
-            <button class="btn secondary inline editProduct" data-id="${product.id}">編輯</button>
-            ${needsReopen ? `<button class="btn success inline extendProduct" data-id="${product.id}">延長 7 天</button>` : ""}
+            <button class="btn secondary inline editProduct" data-id="${escapeHtml(product.id)}">編輯</button>
+            ${needsReopen ? `<button class="btn success inline extendProduct" data-id="${escapeHtml(product.id)}">延長 7 天</button>` : ""}
             <button class="btn secondary inline copyProductLink" type="button" data-url="${escapeHtml(productPublicUrl(product.id))}" title="複製前台商品連結">複製連結</button>
-            <button class="btn secondary inline duplicateProduct" data-id="${product.id}">複製開團</button>
-            <button class="btn danger inline deleteProduct" data-id="${product.id}">刪除</button>
+            <button class="btn secondary inline duplicateProduct" data-id="${escapeHtml(product.id)}">複製開團</button>
+            <button class="btn danger inline deleteProduct" data-id="${escapeHtml(product.id)}">封存</button>
           </td>
         </tr>
       `;
@@ -1593,6 +1625,7 @@ async function initAdminProducts() {
       }));
       $$(".extendProduct").forEach(button => button.addEventListener("click", async () => {
         const product = currentProducts.find(item => item.id === button.dataset.id);
+        if (workspaceFor(product, 'products')) return;
         if (!product || !confirm(`將「${product.name}」截單時間延長 7 天？`)) return;
         const dates = nextCampaignDates();
         const pickupDate = toDate(product.pickupTime);
@@ -1609,6 +1642,7 @@ async function initAdminProducts() {
         const product = currentProducts.find(item => item.id === button.dataset.id);
         if (!product) return;
         await loadProductImages(product);
+        if (workspaceFor(product, 'products')) return;
         await openProductModal(duplicateProductDraft(product));
       }));
       $$(".copyProductLink").forEach(button => button.addEventListener("click", async () => {
@@ -1619,11 +1653,9 @@ async function initAdminProducts() {
         }, 1400);
       }));
       $$(".deleteProduct").forEach(button => button.addEventListener("click", async () => {
-        if (confirm("確認刪除此商品？")) {
-          await Promise.all([
-            deleteDoc(doc(db, "products", button.dataset.id)),
-            deleteDoc(doc(db, "productImages", button.dataset.id))
-          ]);
+        if (workspaceFor(currentProducts.find(item => item.id === button.dataset.id), 'products')) return;
+        if (confirm("確認封存此商品？商品將下架，歷史訂單與圖片會保留。")) {
+          await updateDoc(doc(db, "products", button.dataset.id), { isActive: false, archivedAt: serverTimestamp(), updatedAt: serverTimestamp() });
           await refresh();
         }
       }));
@@ -1635,6 +1667,7 @@ async function initAdminProducts() {
     };
 
     const openProductModal = async product => {
+      if (workspaceFor(product, 'products')) return;
       product = product ? normalizeProduct(product.id || "", product) : {};
       await loadProductImages(product);
       panel.innerHTML = `<button class="modal-close" id="closeProductModal" type="button" aria-label="關閉">×</button><h2>${product?.id ? "編輯商品" : "新增商品"}</h2>${productForm(product, productCategories(currentProducts, product))}`;
@@ -1642,8 +1675,16 @@ async function initAdminProducts() {
       $("#closeProductModal").addEventListener("click", () => modal.classList.remove("open"), { once: true });
       $("#productForm").addEventListener("submit", async event => {
         event.preventDefault();
-        const form = new FormData(event.currentTarget);
-        const id = form.get("id") || doc(collection(db, "products")).id;
+        const formElement = event.currentTarget;
+        const submit = $("button[type='submit'], button", formElement);
+        if (submit.disabled) return;
+        submit.disabled = true;
+        let saveError = $(".product-save-error", formElement);
+        if (!saveError) { saveError = document.createElement("p"); saveError.className = "notice danger product-save-error"; saveError.setAttribute("role", "alert"); formElement.append(saveError); }
+        saveError.textContent = "";
+        try {
+        const form = new FormData(formElement);
+        const id = form.get("id") || formElement.dataset.savedId || doc(collection(db, "products")).id;
         const uploadedImageUrls = await uploadProductImages(form.getAll("images"));
         const imageUrls = uploadedImageUrls.length ? uploadedImageUrls : product?.imageUrls || [];
         const thumbnailUrl = await productThumbnailUrl(imageUrls[0]);
@@ -1665,22 +1706,29 @@ async function initAdminProducts() {
           stockLimit,
           saleStart: form.get("saleStart") ? new Date(form.get("saleStart")).toISOString() : "",
           saleEnd: form.get("saleEnd") ? new Date(form.get("saleEnd")).toISOString() : "",
-          soldCount: Number(product?.soldCount || 0),
           isActive: form.get("isActive") === "true",
           imageStorageVersion: 2,
           updatedAt: serverTimestamp()
         };
+        if (payload.isActive && product?.archivedAt) payload.archivedAt = deleteField();
         payload.imageUrl = thumbnailUrl || product?.imageUrl || "";
         payload.imageUrls = deleteField();
-        if (!product?.id) payload.createdAt = serverTimestamp();
-        await Promise.all([
-          setDoc(doc(db, "products", id), payload, { merge: true }),
-          setDoc(doc(db, "productImages", id), { productId: id, imageUrls, updatedAt: serverTimestamp() }, { merge: true }),
-          saveProductCategory(category),
-          form.get("sourceWishId") ? updateWishProgress({ id: form.get("sourceWishId") }, { accepted: true, opened: true, productId: id }) : Promise.resolve()
-        ]);
+        const preserveEmbeddedImages = product?.hasEmbeddedImages && !uploadedImageUrls.length;
+        if (preserveEmbeddedImages) { delete payload.imageUrls; delete payload.imageStorageVersion; }
+        if (!product?.id) { payload.createdAt = serverTimestamp(); payload.soldCount = 0; }
+        payload.schemaVersion = 2;
+        if (uploadedImageUrls.length || !product?.id) validateImages(imageUrls);
+        const batch = writeBatch(db);
+        batch.set(doc(db, "products", id), payload, { merge: true });
+        if (!preserveEmbeddedImages) batch.set(doc(db, "productImages", id), { productId: id, imageUrls, updatedAt: serverTimestamp() }, { merge: true });
+        batch.set(doc(db, "productCategories", categoryDocId(category)), { name: category, updatedAt: serverTimestamp() }, { merge: true });
+        if (form.get("sourceWishId")) batch.update(doc(db, "wishes", form.get("sourceWishId")), wishProgressPayload({ id: form.get("sourceWishId") }, { accepted: true, opened: true, productId: id }));
+        await batch.commit();
+        formElement.dataset.savedId = id; product.id = id;
         modal.classList.remove("open");
         await refresh();
+        } catch (error) { saveError.textContent = error.message || "儲存失敗，請稍後再試；商品與圖片不會部分儲存。"; }
+        finally { submit.disabled = false; }
       });
     };
 
@@ -1716,6 +1764,7 @@ async function initAdminProducts() {
     });
     await refresh();
     const productDraft = sessionStorage.getItem("productDraftFromWish");
+    $("#newProductBtn").disabled = false;
     if (productDraft) {
       sessionStorage.removeItem("productDraftFromWish");
       try {
@@ -1768,8 +1817,8 @@ async function initAdminAnnouncements() {
             <span>更新時間：${dateText(announcement.updatedAt)}</span>
           </div>
           <div class="pill-row">
-            <button class="btn secondary inline editAnnouncement" data-id="${announcement.id}">編輯</button>
-            <button class="btn danger inline deleteAnnouncement" data-id="${announcement.id}">刪除</button>
+            <button class="btn secondary inline editAnnouncement" data-id="${escapeHtml(announcement.id)}">編輯</button>
+            <button class="btn danger inline deleteAnnouncement" data-id="${escapeHtml(announcement.id)}">刪除</button>
           </div>
         </article>
       `).join("") || `<div class="empty card">尚無公告</div>`;
@@ -1786,6 +1835,7 @@ async function initAdminAnnouncements() {
     };
 
     const openAnnouncementModal = announcement => {
+      if (workspaceFor(announcement, 'announcements')) return;
       panel.innerHTML = `<button class="modal-close" id="closeAnnouncementModal" type="button" aria-label="關閉">×</button><h2>${announcement?.id ? "編輯公告" : "新增公告"}</h2>${announcementForm(announcement)}`;
       modal.classList.add("open");
       $("#closeAnnouncementModal").addEventListener("click", () => modal.classList.remove("open"), { once: true });
@@ -1816,6 +1866,7 @@ async function initAdminAnnouncements() {
 
     $("#newAnnouncementBtn").addEventListener("click", () => openAnnouncementModal());
     await render();
+    $("#newAnnouncementBtn").disabled = false;
   });
 }
 
@@ -1826,9 +1877,9 @@ function orderRow(order) {
       <td><a href="order-detail.html?id=${encodeURIComponent(order.orderId)}&admin=1"><strong>${escapeHtml(order.orderId)}</strong></a></td>
       <td>${escapeHtml(order.customerName || "-")}<br><span class="meta">${escapeHtml(order.phone || "-")}</span>${order.cancelRequested ? `<br><span class="status status-orange">取消申請</span>` : ""}</td>
       <td>${escapeHtml(order.productName || "-")}${order.adminNote ? `<br><span class="meta">內部備註：${escapeHtml(order.adminNote)}</span>` : ""}</td>
-      <td>${order.quantity}</td>
+      <td>${escapeHtml(order.quantity)}</td>
       <td>${money(order.totalAmount)}</td>
-      <td>${statusBadge(order.status)}</td>
+      <td>${statusBadge(order.status)}<br>${paymentBadge(order)}</td>
       <td>${orderNoticeActions(order)}</td>
     </tr>
   `;
@@ -1850,13 +1901,15 @@ function orderNoticeMessage(order, type) {
   const orderId = order.orderId || "-";
   const quantity = Number(order.quantity || 0);
   const pickupTime = dateText(order.pickupTime);
-  const pickupLocation = order.pickupLocation || "請依公告取貨地點";
+  const pickupLocation = order.pickupLocation || "尚待店家確認";
   const total = money(order.totalAmount);
   const lines = {
     ready: [
       `${name}，您訂購的「${product}」已可取貨。`,
       `數量：${quantity} 份`,
       `總金額：${total}`,
+      `付款：${paymentMethodLabel(order)} · ${paymentLabel(order)}`,
+      ...(order.paymentStatus === "未收款" && order.paymentMethod === "現金" ? ["請於到店取貨時支付現金。"] : []),
       `取貨時間：${pickupTime}`,
       `取貨地點：${pickupLocation}`,
       `訂單編號：${orderId}`,
@@ -1883,7 +1936,6 @@ function orderNoticeMessage(order, type) {
 async function initAdminOrders() {
   requireAdmin(async () => {
     let orders = await allOrders();
-    await Promise.allSettled(orders.map(syncPublicOrder));
     let textFilter = "";
     let categoryFilter = "";
     let statusFilter = "";
@@ -1909,7 +1961,7 @@ async function initAdminOrders() {
     };
 
     const categories = [...new Set(orders.map(order => order.productName).filter(Boolean))].sort((a, b) => a.localeCompare(b, "zh-Hant"));
-    $("#orderCategoryFilter").innerHTML = `<option value="">全部品項</option>${categories.map(name => `<option value="${name}">${name}</option>`).join("")}`;
+    $("#orderCategoryFilter").innerHTML = `<option value="">全部品項</option>${categories.map(name => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`).join("")}`;
 
     const renderOrderSummary = () => {
       const summary = $("#orderViewSummary");
@@ -2001,11 +2053,7 @@ async function initAdminOrders() {
       button.textContent = "更新中...";
       try {
         await Promise.all(targetOrders.map(async order => {
-          await updateDoc(doc(db, "orders", order.orderId), {
-            status: "可取貨",
-            updatedAt: serverTimestamp()
-          });
-          await syncPublicOrder({ ...order, status: "可取貨" });
+          await updateAdminOrder(order, { status: "可取貨" });
         }));
         orders = await allOrders();
         render(filterOrders());
@@ -2023,14 +2071,19 @@ async function initAdminOrders() {
 }
 
 function orderForm(order) {
+  const hasReceipt = ["已收款", "需退款", "已退款"].includes(order.paymentStatus) || Boolean(order.paymentAuditId);
   return `
     <form class="form" id="orderFormAdmin">
-      <div class="field"><label>客人姓名</label><input name="customerName" value="${order.customerName || ""}" required></div>
-      <div class="field"><label>電話</label><input name="phone" value="${order.phone || ""}" required></div>
-      <div class="field"><label>LINE ID</label><input name="lineId" value="${order.lineId || ""}"></div>
-      <div class="field"><label>數量</label><input name="quantity" type="number" min="1" value="${order.quantity || 1}" required></div>
-      <div class="field"><label>客人備註</label><div class="readonly-note">${order.note || "-"}</div></div>
-      <div class="field"><label>管理端備註</label><textarea name="adminNote">${order.adminNote || ""}</textarea></div>
+      <div class="field"><label>客人姓名</label><input name="customerName" value="${escapeHtml(order.customerName || "")}" required></div>
+      <div class="field"><label>電話</label><input name="phone" value="${escapeHtml(order.phone || "")}" required></div>
+      <div class="field"><label>LINE ID</label><input name="lineId" value="${escapeHtml(order.lineId || "")}"></div>
+      <div class="field"><label>數量</label><input name="quantity" type="number" min="1" value="${escapeHtml(order.quantity || 1)}" ${hasReceipt ? "readonly" : ""} required></div>
+      <div class="field"><label>客人備註</label><div class="readonly-note">${escapeHtml(order.note || "-")}</div></div>
+      <div class="field"><label>管理端備註</label><textarea name="adminNote">${escapeHtml(order.adminNote || "")}</textarea></div>
+      <div class="field"><label>付款狀態</label><select name="paymentStatus" ${hasReceipt ? "disabled" : ""}>${["未記錄", "未收款", "已收款", "需退款", "已退款"].map(status => `<option value="${status}" ${status === (order.paymentStatus || "未記錄") ? "selected" : ""} ${["需退款", "已退款"].includes(status) && status !== order.paymentStatus ? "disabled" : ""}>${status}</option>`).join("")}</select></div>
+      <div class="field"><label>付款方式</label><input name="paymentMethod" value="${escapeHtml(order.paymentMethod || "")}" readonly aria-label="付款方式（現金）"></div>
+      <div class="field"><label>付款時間</label><input name="paymentAt" type="datetime-local" value="${toLocalInput(order.paymentAt)}" ${hasReceipt ? "readonly" : ""}></div>
+      <p class="notice">${hasReceipt ? "原始收款紀錄不可覆寫。已付款取消後需另行確認實際退款。" : "到店收現建議使用收款並完成取貨。獨立收款紀錄僅能在實際收到全額後填寫，未付款不可完成取貨。"}</p>
       <div class="field"><label>狀態</label><select name="status">${statusOptions.map(status => `<option value="${status}" ${status === order.status ? "selected" : ""}>${status}</option>`).join("")}</select></div>
       <button class="btn">儲存訂單</button>
     </form>
@@ -2047,6 +2100,8 @@ function openOrderEditModal(order) {
   $("#orderFormAdmin").addEventListener("submit", async event => {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
+    const hasReceipt = ["已收款", "需退款", "已退款"].includes(order.paymentStatus) || Boolean(order.paymentAuditId);
+    if (!hasReceipt && form.get("paymentStatus") === "已收款" && !confirm(`請確認 ${order.orderId} 已實際收取 ${money(Number(order.price) * Number(form.get("quantity")))}，付款時間與方式均正確。`)) return;
     try {
       await updateOrderWithStock(order, {
         customerName: form.get("customerName").trim(),
@@ -2055,7 +2110,12 @@ function openOrderEditModal(order) {
         quantity: Number(form.get("quantity")),
         note: order.note || "",
         adminNote: form.get("adminNote").trim(),
-        status: form.get("status")
+        status: form.get("status"),
+        ...(hasReceipt ? {} : {
+          paymentStatus: form.get("paymentStatus"),
+          paymentMethod: form.get("paymentMethod").trim(),
+          paymentAt: form.get("paymentAt") ? new Date(form.get("paymentAt")).toISOString() : ""
+        })
       });
       alert("訂單已更新。");
       location.reload();
@@ -2066,69 +2126,17 @@ function openOrderEditModal(order) {
 }
 
 async function updateOrderWithStock(order, payload) {
-  const orderRef = doc(db, "orders", order.orderId);
-  const productRef = doc(db, "products", order.productId);
-  const oldQuantity = Number(order.quantity || 0);
-  const newQuantity = Number(payload.quantity || 0);
-  const oldCountedQuantity = order.status === "已取消" ? 0 : oldQuantity;
-  const newCountedQuantity = payload.status === "已取消" ? 0 : newQuantity;
-  const diff = newCountedQuantity - oldCountedQuantity;
-
-  await runTransaction(db, async transaction => {
-    const productSnap = await transaction.get(productRef);
-    if (!productSnap.exists()) throw new Error("找不到商品，無法更新數量。");
-    const product = productSnap.data();
-    const currentSoldCount = Number(product.soldCount || 0);
-    const stockLimit = Number(product.stockLimit || 0);
-    const nextSoldCount = currentSoldCount + diff;
-    if (!isProductUnlimited(normalizeProduct(productRef.id, product)) && nextSoldCount > stockLimit) throw new Error("修改後會超過商品限量，請調整數量。");
-    if (nextSoldCount < 0) throw new Error("商品已售數量不可小於 0。");
-
-    transaction.update(productRef, {
-      soldCount: nextSoldCount,
-      updatedAt: serverTimestamp()
-    });
-    transaction.update(orderRef, {
-      ...payload,
-      customerId: payload.phone,
-      totalAmount: Number(order.price || 0) * newQuantity,
-      updatedAt: serverTimestamp()
-    });
-  });
-  const updatedOrder = {
-    ...order,
-    ...payload,
-    customerId: payload.phone,
-    totalAmount: Number(order.price || 0) * newQuantity
-  };
-  await syncPublicOrder(updatedOrder);
+  return updateAdminOrder(order, payload);
 }
 
 async function cancelOrderWithStock(order, extraPayload = {}) {
-  const orderRef = doc(db, "orders", order.orderId);
-  const productRef = doc(db, "products", order.productId);
-  await runTransaction(db, async transaction => {
-    if (order.status !== "已取消") {
-      const productSnap = await transaction.get(productRef);
-      if (productSnap.exists()) {
-      const product = productSnap.data();
-      const nextSoldCount = Math.max(Number(product.soldCount || 0) - Number(order.quantity || 0), 0);
-      transaction.update(productRef, { soldCount: nextSoldCount, updatedAt: serverTimestamp() });
-      }
-    }
-    transaction.update(orderRef, {
-      status: "已取消",
-      ...extraPayload,
-      updatedAt: serverTimestamp()
-    });
-  });
-  await syncPublicOrder({ ...order, status: "已取消", ...extraPayload });
+  return updateAdminOrder(order, { status: "已取消", ...extraPayload });
 }
 
 function exportCsv(orders) {
   const headers = ["訂單編號", "姓名", "電話", "商品", "數量", "總金額", "狀態", "取貨時間", "取貨地點", "管理端備註"];
   const rows = orders.map(order => [order.orderId, order.customerName, order.phone, order.productName, order.quantity, order.totalAmount, order.status, order.pickupTime, order.pickupLocation, order.adminNote]);
-  const csv = [headers, ...rows].map(row => row.map(value => `"${String(value ?? "").replaceAll("\"", "\"\"")}"`).join(",")).join("\n");
+  const csv = [headers, ...rows].map(row => row.map(csvCell).join(",")).join("\n");
   const blob = new Blob([`\uFEFF${csv}`], { type: "text/csv;charset=utf-8" });
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
@@ -2148,7 +2156,7 @@ function renderPurchaseList(orders) {
   purchaseListBox.style.display = "block";
   purchaseListBox.innerHTML = `
     <strong>採購清單統計</strong>
-    <pre>${lines.length ? lines.join("\n") : "目前沒有需要採購的訂單"}</pre>
+    <pre>${lines.length ? escapeHtml(lines.join("\n")) : "目前沒有需要採購的訂單"}</pre>
   `;
 }
 
@@ -2198,14 +2206,16 @@ function pickupOrderCards(orders) {
   return orders.map(order => `
     <div class="card card-body compact-order">
       <div>
-        <h3>${order.customerName}</h3>
-        <p class="meta">${order.productName} · ${order.quantity} 份</p>
-        <p class="meta">${dateText(order.pickupTime)} · ${order.pickupLocation || "-"}</p>
-        ${order.adminNote ? `<p class="meta">內部備註：${order.adminNote}</p>` : ""}
+        <h3>${escapeHtml(order.customerName)}</h3>
+        <p class="meta">訂單 ${escapeHtml(order.orderId)}</p>
+        <p class="meta">${escapeHtml(order.productName)} · ${escapeHtml(order.quantity)} 份</p>
+        <p><strong>${money(order.totalAmount)}</strong> · ${paymentBadge(order)}</p>
+        <p class="meta">${dateText(order.pickupTime)} · ${escapeHtml(order.pickupLocation || "-")}</p>
+        ${order.adminNote ? `<p class="meta">內部備註：${escapeHtml(order.adminNote)}</p>` : ""}
       </div>
       <div>
         <p>${statusBadge(order.status)}</p>
-        <button class="btn success confirmPickup" data-id="${order.orderId}">確認取貨</button>
+        <button class="btn success confirmPickup" data-id="${escapeHtml(order.orderId)}">${order.paymentStatus === "已收款" ? "確認取貨" : "收現並取貨"}</button>
       </div>
     </div>
   `).join("") || `<div class="empty card">查無訂單</div>`;
@@ -2217,13 +2227,23 @@ function bindPickupButtons() {
     button.dataset.bound = "true";
     button.addEventListener("click", async () => {
       const orderId = button.dataset.id;
-      await updateDoc(doc(db, "orders", orderId), { status: "已取貨", updatedAt: serverTimestamp() });
-      const order = await findOrderById(orderId);
-      if (order) await syncPublicOrder({ ...order, status: "已取貨" });
-      $$(".confirmPickup").filter(item => item.dataset.id === orderId).forEach(item => item.closest(".card")?.remove());
-      const readyCount = $$("#readyPickupList .confirmPickup").length;
-      $("#readyPickupCount").textContent = `${readyCount} 筆`;
-      if (!readyCount) $("#readyPickupList").innerHTML = `<div class="empty card">查無訂單</div>`;
+      button.disabled = true;
+      const complete = () => {
+        $$(".confirmPickup").filter(item => item.dataset.id === orderId).forEach(item => item.closest(".card")?.remove());
+        const readyCount = $$("#readyPickupList .confirmPickup").length;
+        $("#readyPickupCount").textContent = `${readyCount} 筆`;
+        if (!readyCount) $("#readyPickupList").innerHTML = `<div class="empty card">查無訂單</div>`;
+      };
+      try {
+        const order = await findOrderById(orderId);
+        if (!order || order.status !== "可取貨") throw new Error("訂單狀態已變更，請重新查詢。");
+        if (order.paymentStatus !== "已收款") {
+          openCashDialog(order, { onComplete: complete });
+        } else if (confirm(`確認 ${order.orderId} · ${order.productName} ${order.quantity} 份已交貨？此訂單已收款 ${money(order.paidAmount)}，請勿再次收款。`)) {
+          await updateAdminOrder(order, { status: "已取貨" }); complete();
+        }
+      } catch (error) { alert(error.message); }
+      finally { button.disabled = false; }
     });
   });
 }
@@ -2231,8 +2251,8 @@ function bindPickupButtons() {
 function isToday(value) {
   const date = toDate(value);
   if (!date) return false;
-  const now = new Date();
-  return date.getFullYear() === now.getFullYear() && date.getMonth() === now.getMonth() && date.getDate() === now.getDate();
+  const format = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Taipei" });
+  return format.format(date) === format.format(new Date());
 }
 
 function initWishlist() {
@@ -2269,10 +2289,10 @@ function wishCard(wish, { admin = false } = {}) {
   const opened = wishIsOpened(wish);
   return `
     <article class="card product-card wish-card">
-      <img src="${wish.imageUrl || placeholderImage(wish.title || "許願")}" alt="${escapeHtml(wish.title)}">
+      <img src="${escapeHtml(wish.imageUrl || placeholderImage(wish.title || "許願"))}" alt="${escapeHtml(wish.title)}">
       <div class="product-card-body">
         <div class="section-head">
-          <h3>${admin ? `<button class="link-button wishDetailBtn" data-id="${wish.id}">${escapeHtml(wish.title)}</button>` : escapeHtml(wish.title)}</h3>
+          <h3>${admin ? `<button class="link-button wishDetailBtn" data-id="${escapeHtml(wish.id)}">${escapeHtml(wish.title)}</button>` : escapeHtml(wish.title)}</h3>
           <span class="status status-orange">+1 ${Number(wish.votes || 0)}</span>
         </div>
         <p class="meta">${escapeHtml(wish.description || "沒有補充說明")}</p>
@@ -2283,10 +2303,10 @@ function wishCard(wish, { admin = false } = {}) {
         ${reply ? `<div class="admin-reply"><strong>管理員回覆</strong><p>${escapeHtml(reply)}</p></div>` : ""}
         <div class="pill-row">
           ${admin ? `
-            <button class="btn ${accepted ? "secondary" : "success"} inline toggleWishAcceptedBtn" type="button" data-id="${wish.id}" data-accepted="${accepted}" ${opened ? "disabled" : ""}>${opened ? "已開團" : (accepted ? "取消採納" : "採納")}</button>
-            <button class="btn secondary inline toggleWishBtn" type="button" data-id="${wish.id}" data-active="${wish.isActive !== false}">${wish.isActive === false ? "上架" : "下架"}</button>
-            <button class="btn danger inline deleteWishBtn" type="button" data-id="${wish.id}">刪除</button>
-          ` : `<button class="btn inline voteWishBtn" data-id="${wish.id}">+1 我也想買</button>`}
+            <button class="btn ${accepted ? "secondary" : "success"} inline toggleWishAcceptedBtn" type="button" data-id="${escapeHtml(wish.id)}" data-accepted="${accepted}" ${opened ? "disabled" : ""}>${opened ? "已開團" : (accepted ? "取消採納" : "採納")}</button>
+            <button class="btn secondary inline toggleWishBtn" type="button" data-id="${escapeHtml(wish.id)}" data-active="${wish.isActive !== false}">${wish.isActive === false ? "上架" : "下架"}</button>
+            <button class="btn danger inline deleteWishBtn" type="button" data-id="${escapeHtml(wish.id)}">刪除</button>
+          ` : `<button class="btn inline voteWishBtn" data-id="${escapeHtml(wish.id)}">+1 我也想買</button>`}
         </div>
       </div>
     </article>
@@ -2366,9 +2386,9 @@ function wishDetail(wish) {
       ${voters.length ? voters.map(phone => `<span class="pill">${escapeHtml(phone)}</span>`).join("") : `<span class="meta">尚無投票紀錄</span>`}
     </div>
     <div class="modal-actions">
-      <button class="btn ${accepted ? "secondary" : "success"} inline" id="toggleWishAcceptedBtn" type="button" data-id="${wish.id}">${accepted ? "取消採納" : "採納"}</button>
-      <button class="btn secondary inline" id="toggleWishOpenedBtn" type="button" data-id="${wish.id}">${opened ? "取消已開團" : "標記已開團"}</button>
-      <button class="btn inline" id="createProductFromWishBtn" type="button" data-id="${wish.id}">開團</button>
+      <button class="btn ${accepted ? "secondary" : "success"} inline" id="toggleWishAcceptedBtn" type="button" data-id="${escapeHtml(wish.id)}">${accepted ? "取消採納" : "採納"}</button>
+      <button class="btn secondary inline" id="toggleWishOpenedBtn" type="button" data-id="${escapeHtml(wish.id)}">${opened ? "取消已開團" : "標記已開團"}</button>
+      <button class="btn inline" id="createProductFromWishBtn" type="button" data-id="${escapeHtml(wish.id)}">開團</button>
     </div>
   `;
 }
@@ -2465,7 +2485,7 @@ async function initAdminWishes() {
       $("#adminWishList").innerHTML = wishes.map(wish => wishCard(wish, { admin: true })).join("") || `<div class="empty card">目前沒有許願商品</div>`;
       $$(".wishDetailBtn").forEach(button => button.addEventListener("click", () => {
         const wish = wishes.find(item => item.id === button.dataset.id);
-        if (!wish) return;
+        if (!wish || workspaceFor(wish, 'wishes')) return;
         panel.innerHTML = wishDetail(wish);
         modal.classList.add("open");
         $("#closeWishDetailModal").addEventListener("click", () => modal.classList.remove("open"), { once: true });
@@ -2493,16 +2513,17 @@ async function initAdminWishes() {
             stockUnlimited: true,
             isActive: true
           }));
-          location.href = "admin-products.html?fromWish=1";
+          location.href = `admin-products.html?fromWish=1${useEmulators ? "&emulator=1" : ""}`;
         });
       }));
       $$(".toggleWishAcceptedBtn").forEach(button => button.addEventListener("click", async () => {
         const wish = wishes.find(item => item.id === button.dataset.id);
-        if (!wish) return;
+        if (!wish || workspaceFor(wish, 'wishes')) return;
         await updateWishProgress(wish, { accepted: button.dataset.accepted !== "true", opened: wishIsOpened(wish) });
         await render();
       }));
       $$(".toggleWishBtn").forEach(button => button.addEventListener("click", async () => {
+        if (workspaceFor(wishes.find(item => item.id === button.dataset.id), 'wishes')) return;
         await updateDoc(doc(db, "wishes", button.dataset.id), {
           isActive: button.dataset.active !== "true",
           updatedAt: serverTimestamp()
@@ -2510,6 +2531,7 @@ async function initAdminWishes() {
         await render();
       }));
       $$(".deleteWishBtn").forEach(button => button.addEventListener("click", async () => {
+        if (workspaceFor(wishes.find(item => item.id === button.dataset.id), 'wishes')) return;
         if (!confirm("確認刪除此願望？")) return;
         await deleteDoc(doc(db, "wishes", button.dataset.id));
         await render();
@@ -2570,4 +2592,16 @@ const pages = {
   adminWishes: initAdminWishes
 };
 
-pages[page]?.();
+Promise.resolve().then(() => pages[page]?.()).catch(error => {
+  document.querySelector("main")?.prepend(Object.assign(document.createElement("p"), { className: "notice", textContent: error.message }));
+});
+if (useEmulators) {
+  document.addEventListener("click", event => {
+    const link = event.target.closest("a[href]");
+    if (!link) return;
+    const url = new URL(link.href, location.href);
+    if (url.origin === location.origin && url.pathname.endsWith(".html")) {
+      url.searchParams.set("emulator", "1"); link.href = url.href;
+    }
+  }, true);
+}

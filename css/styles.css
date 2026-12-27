@@ -1683,3 +1683,11 @@ tbody tr:hover {
     grid-template-columns: repeat(5, minmax(0, 1fr));
   }
 }
+
+/* Long category names must remain inside narrow mobile viewports. */
+.category-filter .chip {
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

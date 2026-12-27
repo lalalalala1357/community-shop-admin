@@ -4,14 +4,16 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>儀表板｜社區團購站</title>
-  <link rel="stylesheet" href="css/styles.css">
+  <link rel="stylesheet" href="css/styles.css?v=20261226cash">
+  <link rel="stylesheet" href="css/retail.css?v=20261226cash">
 </head>
 <body data-page="admin">
   <div class="app-shell">
     <header class="topbar">
       <div class="container topbar-inner">
-        <a class="brand" href="admin.html">小舖店務</a>
+        <a class="brand" href="admin.html">社區團購站店務</a>
         <nav class="nav">
+          <a href="admin-workspace.html">現金營運工作台</a>
           <a class="active" href="admin.html">儀表板</a>
           <a href="admin-products.html">商品管理</a>
           <a href="admin-orders.html">訂單管理</a>
@@ -28,9 +30,15 @@
         <div class="card stat"><span class="muted">總商品數</span><strong id="totalProducts">0</strong></div>
         <div class="card stat"><span class="muted">總訂單數</span><strong id="totalOrders">0</strong></div>
         <div class="card stat"><span class="muted">今日新增訂單</span><strong id="todayOrders">0</strong></div>
-        <div class="card stat"><span class="muted">今日營業額</span><strong id="todayRevenue">NT$ 0</strong></div>
+        <div class="card stat"><span class="muted">今日新增訂單金額</span><strong id="todayRevenue">讀取中</strong></div>
+        <div class="card stat"><span class="muted">今日實際收現金額</span><strong id="todayCollected">讀取中</strong></div>
+        <div class="card stat"><span class="muted">未付款有效訂單金額</span><strong id="unpaidAmount">讀取中</strong></div>
+        <div class="card stat"><span class="muted">已收款待退款金額</span><strong id="pendingRefundAmount">讀取中</strong></div>
+        <div class="card stat"><span class="muted">今日已退現金</span><strong id="todayRefunded">讀取中</strong></div>
+        <div class="card stat"><span class="muted">今日收現減退款</span><strong id="todayNetCash">讀取中</strong></div>
         <div class="card stat"><span class="muted">待取貨訂單</span><strong id="pickupOrders">0</strong></div>
       </div>
+      <p class="notice" id="cashReportNotice" aria-live="polite">收款統計讀取中。</p>
       <section class="dashboard-grid">
         <div class="card card-body dashboard-panel">
           <div class="section-head">
@@ -62,6 +70,6 @@
       <a href="admin-pickup.html">取貨</a>
     </nav>
   </div>
-  <script type="module" src="js/app.js"></script>
+  <script type="module" src="js/app.js?v=20261226cash"></script>
 </body>
 </html>

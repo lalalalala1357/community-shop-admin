@@ -1,3 +1,5 @@
+現金營運版入口：`admin-workspace.html`。登入後直接進入工作台，操作見 [現金營運說明](docs/CASH_OPERATIONS.md)，本機交付範圍見 [本次實作](docs/CASH_IMPLEMENTATION_20261226.md)。
+
 # Community Shop Admin
 
 社區團購平台的管理後台專用版本，使用 HTML、CSS、Vanilla JavaScript 與 Firebase Firestore。

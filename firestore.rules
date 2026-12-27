@@ -2,58 +2,82 @@ rules_version = '2';
 
 service cloud.firestore {
   match /databases/{database}/documents {
-    function signedIn() {
-      return request.auth != null;
+    function admin() {
+      let uid = request.auth != null ? request.auth.uid : '_';
+      let entry = /databases/$(database)/documents/adminUsers/$(uid);
+      return request.auth != null && (
+        (request.auth.token.get('admin', false) == true && (!exists(entry) || get(entry).data.get('role', null) == null || get(entry).data.get('role', '') == '') && (!exists(entry) || get(entry).data.get('enabled', true) == true)) ||
+        (exists(entry) && get(entry).data.enabled == true && get(entry).data.get('role', 'owner') == 'owner' && get(entry).data.get('storeIds', ['*']).hasAny(['*']))
+      );
+    }
+    function writable() {
+      let path = /databases/$(database)/documents/maintenanceLocks/global;
+      return !exists(path) || get(path).data.get('active', false) != true || get(path).data.leaseUntil <= request.time;
+    }
+    function validProduct() {
+      let data = request.resource.data;
+      let sold = data.get('soldCount', 0);
+      let limit = data.get('stockLimit', 0);
+      return data.price is number && data.price >= 0 && sold is int && sold >= 0 &&
+        limit is int && limit >= 0 && (data.get('stockUnlimited', false) == true || limit == 0 || limit >= sold);
     }
 
-    function onlyChanged(keys) {
-      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys);
+    function validImage(value) {
+      return value is string && value.size() <= 180000 && (value == '' || value.matches('https://[^<>" ]+') || value.matches('data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+'));
+    }
+    function validImages() {
+      let images = request.resource.data.get('imageUrls', []);
+      return images is list && images.size() <= 4 &&
+        (images.size() < 1 || validImage(images[0])) &&
+        (images.size() < 2 || validImage(images[1])) &&
+        (images.size() < 3 || validImage(images[2])) &&
+        (images.size() < 4 || validImage(images[3]));
     }
 
     match /products/{productId} {
       allow read: if true;
-      allow create, update, delete: if signedIn();
+      allow create: if admin() && writable() && validProduct() && request.resource.data.get('soldCount', 0) == 0;
+      allow update: if admin() && writable() && resource.data.get('schemaVersion', 2) < 3 && validProduct() && request.resource.data.get('soldCount', 0) == resource.data.get('soldCount', 0);
+      allow delete: if false;
     }
 
     match /productImages/{productId} {
       allow read: if true;
-      allow create, update, delete: if signedIn();
+      allow create: if admin() && writable() && validImages();
+      allow update: if admin() && writable() && resource.data.get('schemaVersion', 2) < 3 && (request.resource.data.get('imageUrls', []) == resource.data.get('imageUrls', []) || validImages());
+      allow delete: if false;
     }
 
     match /productCategories/{categoryId} {
       allow read: if true;
-      allow create, update, delete: if signedIn();
+      allow create, update, delete: if admin() && writable();
     }
 
     match /orders/{orderId} {
-      allow create: if true;
-      allow read, update, delete: if signedIn();
+      allow read: if admin();
+      allow write: if false;
     }
 
     match /publicOrders/{lookupId} {
-      allow read: if true;
-      allow create: if true;
-      allow update, delete: if signedIn();
+      allow read: if admin();
+      allow write: if false;
     }
 
     match /announcements/{announcementId} {
       allow read: if true;
-      allow create, update, delete: if signedIn();
+      allow create: if admin() && writable();
+      allow update, delete: if admin() && writable() && resource.data.get('schemaVersion', 2) < 3;
     }
 
     match /wishes/{wishId} {
-      allow read: if true;
-      allow create: if true;
-      allow delete: if signedIn();
-
-      // Admin can manage wishes. Anonymous users can only add one vote.
-      allow update: if signedIn()
-        || (
-          onlyChanged(['votes', 'voters', 'updatedAt'])
-          && request.resource.data.votes == resource.data.votes + 1
-          && request.resource.data.voters.size() == resource.data.voters.size() + 1
-          && request.resource.data.voters.hasAll(resource.data.voters)
-        );
+      allow read: if admin();
+      allow create: if admin() && writable();
+      allow update, delete: if admin() && writable() && resource.data.get('schemaVersion', 2) < 3;
     }
+    match /publicWishes/{id} { allow read: if resource.data.get('isActive', true) == true; allow write: if false; }
+    match /wishlists/{id} { allow read, update, delete: if admin() && writable(); allow create: if false; }
+    match /orderAudit/{id} { allow read: if admin(); allow write: if false; }
+    match /commerceRuntime/{id} { allow read, write: if false; }
+    match /{document=**} { allow read, write: if false; }
   }
 }

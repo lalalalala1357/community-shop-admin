@@ -1,1 +1,16 @@
 .DS_Store
+node_modules/
+.env
+.env.*
+
+# Local runtime and machine-specific verification artifacts
+test-results/
+.firebase/
+*-debug.log
+node_modules.before-*/
+.local-tools/
+docs/evidence/cash-install-*.json
+docs/evidence/cash-final-install-*.json
+docs/evidence/cash-postinstall-*.json
+docs/evidence/cash-workspace-*.png
+docs/evidence/mobile-preview-*.json

@@ -1,0 +1,67 @@
+{
+  "testedAt": "2026-12-26T21:50:06.960074+08:00",
+  "environment": "local demo emulators only",
+  "projectId": "demo-community-shop",
+  "cashOnly": true,
+  "imageStorage": "firestore",
+  "automatedTests": [
+    {
+      "suite": "unit",
+      "tests": 47,
+      "pass": 47,
+      "fail": 0,
+      "logSha256": "b6efaaf4506cd164afaae0acb154a0a20b370f3d55c81fd8951be53bce5a9629"
+    },
+    {
+      "suite": "integration",
+      "tests": 81,
+      "pass": 81,
+      "fail": 0,
+      "logSha256": "e5a38770234337e5c372f71951fdf05aae6862f42437408703287f3702f11d56"
+    },
+    {
+      "suite": "callable",
+      "tests": 12,
+      "pass": 12,
+      "fail": 0,
+      "logSha256": "914feffe77e16107fa51fedf4b207ca8dc282fcb97b405472aa8dfb78aebda8c"
+    }
+  ],
+  "uniqueAutomatedTests": 140,
+  "browser": {
+    "passed": true,
+    "engine": "Chromium",
+    "legacyViewportChecks": 24,
+    "cashModalViewports": 4,
+    "newViewportChecks": 12,
+    "newFlows": [
+      "cash cart",
+      "lost acknowledgement replay",
+      "member cross-device lookup",
+      "customer change approval",
+      "partial pickup",
+      "partial refund",
+      "physical returns",
+      "shifts",
+      "new product form",
+      "partial procurement receipt",
+      "scoped cashier",
+      "legacy schema guard"
+    ],
+    "productionFirebaseRequests": 0,
+    "realDeviceAcceptance": false
+  },
+  "backupRestore": {
+    "actualRestoreVerified": true,
+    "target": "separate empty local demo namespace",
+    "authIncluded": false,
+    "secretsIncluded": false
+  },
+  "cloudDeploymentPerformed": false,
+  "productionWritesPerformed": false,
+  "billingChangesPerformed": false,
+  "permissions": {
+    "assignedRoleOverridesLegacyClaim": true,
+    "scopedOwnersCannotManageClaimedGlobalAdmins": true
+  }
+}

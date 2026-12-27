@@ -1,0 +1,53 @@
+/* Cash shopping and store operations. No external UI dependencies. */
+.retail-stack { display:grid; gap:16px; min-width:0; }
+.retail-two { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:20px; }
+.retail-form label, .retail-stack > label, .retail-search label { display:grid; gap:8px; min-width:0; font-weight:600; }
+.retail-form input,.retail-form select,.retail-form textarea,.retail-stack select,.retail-search input,.cart-line input { width:100%; max-width:100%; min-width:0; padding:12px; border:1px solid #cbcfc9; border-radius:10px; background:#fff; color:#22342a; font:inherit; }
+.retail-form textarea { min-height:100px; resize:vertical; }
+.retail-form .retail-check { display:flex; flex-wrap:wrap; align-items:center; gap:8px; font-weight:400; }
+.retail-check input { width:20px; height:20px; flex:0 0 20px; }
+.retail-list-item { display:flex; flex-wrap:wrap; justify-content:space-between; gap:12px; padding:12px 0; border-bottom:1px solid #e0e5df; }
+.cart-line { display:grid; grid-template-columns:minmax(0,1fr) minmax(80px,140px) auto; align-items:center; gap:16px; }
+.cart-line label { display:grid; gap:6px; }
+.retail-dialog { position:fixed; inset:0; z-index:10000; background:#14241fcc; display:flex; align-items:flex-start; justify-content:center; padding:24px; overflow-y:auto; overscroll-behavior:contain; }
+.retail-dialog-panel { width:min(760px,100%); padding:24px; margin:auto; max-width:100%; overflow-wrap:anywhere; }
+.retail-modal-open { overflow:hidden; }
+.retail-dialog .section-head { align-items:flex-start; gap:16px; }
+.retail-dialog h2 { margin-top:0; }
+.retail-tabs { display:flex; gap:8px; flex-wrap:wrap; margin:20px 0; }
+.retail-tabs .active { background:#245a40; color:#fff; }
+.retail-search { display:flex; align-items:flex-end; gap:12px; margin:16px 0; }
+.retail-search label { flex:1; }
+.retail-records { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; }
+.retail-records .card { padding:20px; min-width:0; overflow-wrap:anywhere; }
+.retail-records h3 { margin:0 0 10px; }
+.retail-line-editor { display:grid; grid-template-columns:minmax(0,2fr) minmax(70px,1fr) minmax(90px,1fr) auto; gap:10px; align-items:end; }
+.retail-form .btn { white-space:normal; }
+.retail-stack .notice { white-space:pre-line; overflow-wrap:anywhere; }
+.notice:empty { display:none; }
+.notice.danger { background:#fff0ec; color:#8b2f20; }
+.store-selector { display:flex; align-items:center; gap:10px; margin:12px auto; }
+.store-selector select { padding:10px; border:1px solid #cbd7cc; border-radius:8px; max-width:80%; background:white; font:inherit; }
+#retailWorkspace { padding:24px 0 60px; }
+#cartPage,#accountPage { padding-bottom:36px; }
+#productExtras { margin-top:24px; }
+.header-inner { display:flex; align-items:center; justify-content:space-between; gap:16px; padding:16px 0; }
+@media(max-width:760px) {
+ .retail-two,.retail-records { grid-template-columns:minmax(0,1fr); }
+ .retail-dialog { padding:10px; }
+ .retail-dialog-panel { padding:18px; }
+ .retail-line-editor { grid-template-columns:minmax(0,1fr) minmax(70px,1fr); }
+ .header-inner { flex-wrap:wrap; }
+ .header .nav,.topbar .nav { flex-wrap:wrap; gap:8px; }
+ .header .nav a,.topbar .nav a { white-space:normal; overflow-wrap:anywhere; }
+ .cart-line { grid-template-columns:minmax(0,1fr) minmax(80px,110px); }
+ .cart-line > button { grid-column:1/-1; }
+ .retail-search { align-items:stretch; flex-direction:column; }
+}
+/* Keep base full-width form buttons from squeezing toolbar labels/headings. */
+#retailWorkspace .section-head > div { flex:1; min-width:0; }
+#retailWorkspace h1 { font-size:clamp(28px,3.2vw,40px); line-height:1.25; }
+.retail-dialog .section-head > button,#retailWorkspace .section-head > button { width:auto; flex:0 0 auto; align-self:flex-start; }
+.retail-search > button { width:auto; flex:0 0 auto; }
+.retail-stack > .pill-row > .btn,.retail-record .pill-row > .btn { width:auto; }
+.retail-metrics { display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:16px; }
