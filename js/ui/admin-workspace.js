@@ -1,22 +1,48 @@
 import { auth, onAuthStateChanged, signOut } from '../firebase.js';
 import { retailCall, safeMutation, escape as e, moneyMinor, minorInput, downloadJSON, authReady } from '../services/retail-api.js';
 import { uploadProductImages, resizeDataUrl } from '../services/image-client.js';
-import { useEmulators } from '../commerce-config.js';
+import { useEmulators, commerceConfig } from '../commerce-config.js';
 import { csvCell } from '../services/csv-core.js';
 
 const root = document.querySelector('#retailWorkspace');
 const params = new URLSearchParams(location.search);
+let orderStatus = '';
 let storeId = params.get('store') || 'main', user, stores = [], tab = params.get('view') || 'orders', rows = [], cursor = null, generation = 0;
 const can = cap => user?.capabilities.includes('*') || user?.capabilities.includes(cap);
 const context = data => ({ storeId, ...data });
 const tabs = [
-  ['orders', '訂單與收退款', 'orders.read'], ['requests', '客人異動申請', 'requests.manage'], ['products', '商品與規格', 'products.manage'],
-  ['campaigns', '開團批次', 'campaigns.manage'], ['announcements', '門市公告', 'announcements.manage'], ['wishes', '願望處理', 'wishes.manage'], ['stock', '實物庫存', 'inventory.manage'], ['purchases', '採購與到貨', 'purchases.manage'],
-  ['suppliers', '供應商', 'suppliers.manage'], ['shifts', '收銀交班', 'shifts.manage'], ['notifications', '通知待辦', 'notifications.manage'],
+  ['orders', '訂單', 'orders.read'], ['requests', '客人異動申請', 'requests.manage'], ['products', '商品', 'products.manage'],
+  ['campaigns', '開團批次', 'campaigns.manage'], ['announcements', '門市公告', 'announcements.manage'], ['wishes', '願望處理', 'wishes.manage'], ['stock', '實物庫存', 'inventory.manage'], ['purchases', '進貨', 'purchases.manage'],
+  ['suppliers', '供應商', 'suppliers.manage'], ['shifts', '交班', 'shifts.manage'], ['notifications', '通知待辦', 'notifications.manage'],
   ['reports', '營運報表', 'reports.read'], ['coupons', '優惠活動', 'coupons.manage'], ['customers', '會員資料', 'staff.manage'],
   ['privacy', '個資申請', 'staff.manage'], ['staff', '帳號與權限', 'staff.manage'], ['settings', '店家資訊與接單', 'settings.manage'],
   ['stores', '門市管理', 'stores.manage'], ['tools', '備份與資料檢查', 'backup.export']
 ];
+const descriptions = {
+  orders: '先備貨，再通知客人；取貨時核對現金與商品。', products: '上架好物、設定售價與取貨時間。',
+  purchases: '記下進貨品項，到貨後再核對入庫。', shifts: '開始收銀、核對現金，結束時完成交班。',
+  requests: '查看客人提出的修改或取消，核對後再回覆。', stock: '核對實際商品數量，記錄盤點與異動。',
+  notifications: '查看需要聯絡的客人，聯絡完成後留下紀錄。', reports: '查看收款、退款與銷售情況。',
+  settings: '更新客人看到的店家資訊，調整是否接受新訂單。', tools: '備份與資料檢查，建議由店主操作。'
+};
+const navPaths = {
+  orders: '<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6M9 12h6M9 16h3"/>',
+  products: '<path d="m3 7 9-4 9 4v10l-9 4-9-4ZM3 7l9 4 9-4M12 11v10"/>',
+  purchases: '<path d="M3 6h11v12H3zM14 10h4l3 4v4h-7M7 20h.01M18 20h.01"/>',
+  shifts: '<rect x="3" y="5" width="18" height="15" rx="2"/><path d="M3 10h18M8 15h2M15 15h2"/>'
+};
+function navIcon(id) { return `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${navPaths[id] || ''}</svg>`; }
+function syncWorkspaceHeading() {
+  root.querySelector('#workspaceTitle').textContent = tabs.find(item => item[0] === tab)?.[1] || '店家後台';
+  root.querySelector('#workspaceDescription').textContent = descriptions[tab] || '選擇資料，查看詳情或進行管理。';
+  document.title = `${tabs.find(item => item[0] === tab)?.[1] || '店家後台'}｜社區團購站店家後台`;
+  root.querySelectorAll('[data-tab]').forEach(button => { button.classList.toggle('active', button.dataset.tab === tab); if (button.dataset.tab === tab) button.setAttribute('aria-current', 'page'); else button.removeAttribute('aria-current'); });
+  root.querySelector('#workspaceSearchForm').hidden = ['settings', 'stores', 'reports', 'tools'].includes(tab);
+  root.querySelector('#orderFilters').hidden = tab !== 'orders';
+  root.querySelector('#workspaceSearch').placeholder = tab === 'orders' ? '客人姓名、手機或訂單編號' : '輸入名稱或關鍵字';
+  root.querySelector('#workspaceSearchLabel').textContent = tab === 'orders' ? '找客人的訂單' : '搜尋目前資料';
+  root.querySelectorAll('[data-order-status]').forEach(button => { button.classList.toggle('active', button.dataset.orderStatus === orderStatus); button.setAttribute('aria-pressed', String(button.dataset.orderStatus === orderStatus)); });
+}
 function message(value, bad = false) { const node = document.querySelector('#workspaceNotice'); if (node) { node.textContent = value; node.classList.toggle('danger', bad); } }
 function localDate(value) { if (!value) return ''; const date = new Date(value); if (!Number.isFinite(date.getTime())) return ''; date.setMinutes(date.getMinutes() - date.getTimezoneOffset()); return date.toISOString().slice(0, 16); }
 function field(name, label, type = 'text', value = '', options = {}) {
@@ -81,7 +107,21 @@ async function editEntity(entity, record) {
   let body = '';
   if (entity === 'products') {
     const [campaigns, products] = await Promise.all([all('campaigns'), all('products')]);
-    body = field('name', '商品名稱', 'text', old.name, { required: true }) + field('sku', '商品編號（同品項跨門市請使用相同編號）', 'text', old.sku) + field('price', '售價', 'number', old.price ?? '', { required: true, step: '0.01' }) + field('category', '分類', 'text', old.category || '其他', { required: true }) + field('spec', '規格說明', 'text', old.spec) + field('variantLabel', '本規格名稱（例如：大包、原味）', 'text', old.variantLabel) + field('parentProductId', '同系列母商品（選填）', 'select', old.parentProductId, { items: optionRows(products.filter(item => item.id !== old.id), '獨立商品') }) + field('campaignId', '開團批次（選填）', 'select', old.campaignId, { items: optionRows(campaigns, '不指定批次') }) + field('deadline', '截單時間', 'datetime-local', old.deadline, { required: true }) + field('pickupTime', '取貨時間', 'datetime-local', old.pickupTime, { required: true }) + field('pickupLocation', '取貨地點', 'text', old.pickupLocation, { required: true }) + field('stockLimit', '本團預訂上限（0 代表不限量）', 'number', old.stockLimit || 0) + field('saleStart', '開賣時間（選填）', 'datetime-local', old.saleStart) + field('saleEnd', '停售時間（選填）', 'datetime-local', old.saleEnd) + field('description', '商品說明', 'textarea', old.description) + '<label>更換圖片（最多 4 張，會自動壓縮）<input name="images" type="file" accept="image/jpeg,image/png,image/webp" multiple></label>' + (old.imageUrls?.length ? `<p>目前有 ${old.imageUrls.length} 張圖片；不選新檔案就保留原圖。</p>` : '') + field('isActive', '上架商品', 'checkbox', old.isActive === true);
+    body = '<fieldset><legend>商品基本資料</legend>' + field('name', '商品名稱', 'text', old.name, { required: true }) +
+      field('price', '售價（元）', 'number', old.price ?? '', { required: true, step: '0.01' }) +
+      field('category', '分類', 'text', old.category || '其他', { required: true }) + field('spec', '規格（例如：一盒 6 入）', 'text', old.spec) +
+      '<label>商品圖片（最多 4 張）<input name="images" type="file" accept="image/jpeg,image/png,image/webp" multiple></label>' +
+      (old.imageUrls?.length ? `<p class="form-help">已保留 ${old.imageUrls.length} 張圖片。不選新檔案就保留原圖。</p>` : '') + '</fieldset><fieldset><legend>預訂與取貨</legend>' +
+      field('deadline', '收單截止時間', 'datetime-local', old.deadline, { required: true }) + field('pickupTime', '可以取貨的時間', 'datetime-local', old.pickupTime, { required: true }) +
+      field('pickupLocation', '取貨地點', 'text', old.pickupLocation, { required: true }) + field('stockLimit', '可預訂數量（0 表示不限量）', 'number', old.stockLimit || 0) + '</fieldset>' +
+      '<details class="checkout-optional"><summary>商品說明、其他規格與進階設定</summary><div class="retail-stack">' +
+      field('description', '商品說明', 'textarea', old.description) + field('sku', '商品編號', 'text', old.sku) +
+      field('variantLabel', '本規格名稱（例如：大包、原味）', 'text', old.variantLabel) +
+      field('parentProductId', '同系列商品（選填）', 'select', old.parentProductId, { items: optionRows(products.filter(item => item.id !== old.id), '獨立商品') }) +
+      field('campaignId', '加入開團批次（選填）', 'select', old.campaignId, { items: optionRows(campaigns, '不指定批次') }) +
+      field('saleStart', '提早排定開賣時間（選填）', 'datetime-local', old.saleStart) + field('saleEnd', '排定停售時間（選填）', 'datetime-local', old.saleEnd) +
+      '</div></details>' + field('isActive', '現在上架，讓客人看得到', 'checkbox', old.isActive === true);
+
   } else if (entity === 'campaigns') {
     body = field('name', '開團名稱', 'text', old.name, { required: true }) + field('description', '開團說明', 'textarea', old.description) + field('startsAt', '開始販售時間（選填）', 'datetime-local', old.startsAt) + field('deadline', '截單時間', 'datetime-local', old.deadline, { required: true }) + field('pickupTime', '取貨時間', 'datetime-local', old.pickupTime, { required: true }) + field('pickupLocation', '取貨地點', 'text', old.pickupLocation, { required: true }) + field('enabled', '開放本團預訂', 'checkbox', old.enabled === true);
   } else if (entity === 'suppliers') {
@@ -94,7 +134,8 @@ async function editEntity(entity, record) {
   } else {
     body = '<p>優惠只調整到店應付現金，不會啟用線上付款。</p>' + field('code', '優惠碼（英文、數字、連字號）', 'text', old.code, { required: true, readonly: Boolean(old.id) }) + field('kind', '優惠方式', 'select', old.kind || 'fixed', { items: [{ value: 'fixed', label: '折抵固定金額' }, { value: 'percent', label: '依比例折抵' }] }) + field('value', '固定折抵金額／折抵百分比（例如 10 為折抵 10%）', 'number', old.value === undefined ? '' : old.kind === 'percent' ? old.value / 100 : old.value / 100, { required: true, step: '0.01' }) + field('minimum', '最低商品金額', 'number', (old.minimumMinor || 0) / 100, { step: '0.01' }) + field('maximum', '最高折抵金額（0 不另設上限）', 'number', (old.maximumMinor || 0) / 100, { step: '0.01' }) + field('usageLimit', '總使用次數上限（0 不另設上限）', 'number', old.usageLimit || 0) + field('startsAt', '開始時間（選填）', 'datetime-local', old.startsAt) + field('expiresAt', '結束時間', 'datetime-local', old.expiresAt, { required: true }) + field('memberOnly', '僅限已驗證信箱的會員使用', 'checkbox', old.memberOnly === true) + field('restoreOnUnpaidCancel', '未收款整單取消後恢復使用名額', 'checkbox', old.restoreOnUnpaidCancel === true) + field('enabled', '啟用優惠碼', 'checkbox', old.enabled === true);
   }
-  const modal = dialog(record ? '編輯資料' : '新增資料', body);
+  const entityName = ({ products: '商品', campaigns: '開團', suppliers: '供應商', coupons: '優惠活動', announcements: '公告', wishes: '願望' })[entity] || '資料';
+  const modal = dialog(`${record ? '編輯' : '新增'}${entityName}`, body, record ? '儲存變更' : `新增${entityName}`);
   modal.submit(async (data, form) => {
     const value = { ...data };
     for (const key of ['isActive', 'isAccepted', 'enabled', 'memberOnly', 'restoreOnUnpaidCancel']) if (modal.form.elements.namedItem(key)) value[key] = data[key] === 'on';
@@ -129,7 +170,7 @@ async function stockDialog(record) {
   modal.submit(async data => { await safeMutation('stock.adjust', context({ productId: data.productId, expectedVersion: version, operation: data.operation, quantity: Number(data.quantity), ...(data.unitCost ? { unitCostMinor: minorInput(data.unitCost) } : {}), reason: data.reason, tracking: data.tracking === 'on' }), `stock:${data.productId}`); });
 }
 function orderDetails(order) {
-  return `<div class="notice"><strong>${e(order.orderId || order.id)}</strong><p>${e(order.customerName || '')} ${e(order.phone || '')}</p><p>${e(order.status)}／${e(order.paymentStatus || '未記錄')}／應收 ${moneyMinor(Math.round(Number(order.totalAmount) * 100))}</p><p>已收 ${moneyMinor(Math.round(Number(order.paidAmount || 0) * 100))}；已退 ${moneyMinor(Math.round(Number(order.refundAmount || 0) * 100))}</p></div>`;
+  return `<div class="order-dialog-summary"><div class="order-card-heading"><div><strong>${e(order.customerName || '未填姓名')}</strong><p>${e(order.phone || '')}</p></div><strong>${moneyMinor(Math.round(Number(order.totalAmount) * 100))}</strong></div><p>${e(order.status)}／${e(order.paymentStatus || '未記錄')}</p><p class="order-reference">${e(order.orderId || order.id)}</p>${order.items?.length ? `<div class="order-items-preview">${order.items.map(item => `<div><span>${e(item.name)} ${e(item.variantLabel || '')}</span><span>預訂 ${item.quantity} 件</span></div>`).join('')}</div>` : `<p>${e(order.productName || '')} × ${Number(order.quantity || 0)}</p>`}<p>已收 ${moneyMinor(Math.round(Number(order.paidAmount || 0) * 100))}・已退 ${moneyMinor(Math.round(Number(order.refundAmount || 0) * 100))}</p>${order.note ? `<p>客人備註：${e(order.note)}</p>` : ''}</div>`;
 }
 async function orderDialog(record) {
   const order = await retailCall('entity.get', context({ entity: 'orders', id: record.id }));
@@ -139,9 +180,14 @@ async function orderDialog(record) {
   if (can('cash.collect') && ['可取貨', '部分取貨'].includes(order.status)) options.push({ value: 'pickup', label: order.paymentStatus === '未收款' || order.paymentStatus === '未記錄' ? '現金收款並交貨' : '已收款，只確認交貨' });
   if (can('cash.refund') && (cart && ['已收款', '部分退款'].includes(order.paymentStatus) || !cart && order.paymentStatus === '需退款')) options.push({ value: 'refund', label: cart ? '按品項記錄現金退款' : '確認全額現金退款' });
   if (can('inventory.restock') && (cart && order.items.some(item => Math.min(item.deliveredQuantity, item.refundedQuantity - item.cancelledQuantity) > item.restockedQuantity) || !cart && order.stockDisposition === 'awaiting-return')) options.push({ value: 'restock', label: '確認實物退貨回庫' });
-  const modal = dialog('訂單處理', orderDetails(order) + (options.length ? field('operation', '處理方式', 'select', options[0].value, { items: options }) : '<p>此訂單目前沒有可操作的項目。</p>') + '<div id="orderOperationFields"></div>' + (!cart && can('orders.edit') && order.status !== '已取消' && ['未收款', '已收款'].includes(order.paymentStatus) ? '<button class="btn secondary" type="button" id="convertOrder">改用分項取貨／退款模式</button>' : ''), options.length ? '確認記錄本次操作' : '');
+  const preferred = options.find(item => item.value === (order.status === '已下單' ? 'ready' : ['可取貨', '部分取貨'].includes(order.status) ? 'pickup' : 'refund'))?.value || options[0]?.value;
+  const shortcuts = options.filter(item => ['ready', 'pickup', 'refund'].includes(item.value));
+  const modal = dialog('處理這筆訂單', orderDetails(order) + (options.length ? `<div class="operation-shortcuts">${shortcuts.map(item => `<button type="button" data-operation="${item.value}">${e(({ ready: '備貨完成', pickup: '收款／交貨', refund: '記錄退款' })[item.value])}</button>`).join('')}</div>` + field('operation', '本次要做什麼？', 'select', preferred, { items: options }) : '<p>此訂單目前沒有可操作的項目。</p>') + '<div id="orderOperationFields"></div>' + (!cart && can('orders.edit') && order.status !== '已取消' && ['未收款', '已收款'].includes(order.paymentStatus) ? '<button class="btn secondary" type="button" id="convertOrder">改用分項取貨／退款模式</button>' : ''), options.length ? '確認記錄本次操作' : '');
   function refreshFields() {
     const operation = modal.form.elements.namedItem('operation')?.value;
+    modal.node.querySelectorAll('[data-operation]').forEach(button => { button.classList.toggle('active', button.dataset.operation === operation); button.setAttribute('aria-pressed', String(button.dataset.operation === operation)); });
+    const save = modal.form.querySelector('button[type="submit"]');
+    if (save) save.textContent = ({ ready: '確認備貨完成，標記可取貨', pickup: '確認本次收款與交貨', refund: '確認已退還現金', restock: '確認商品已退回', cancel: '確認取消這筆訂單' })[operation] || '確認記錄';
     let body = '';
     if (cart && ['pickup', 'refund', 'restock'].includes(operation)) body += order.items.map(item => {
       const max = operation === 'pickup' ? item.quantity - item.deliveredQuantity - item.cancelledQuantity : operation === 'refund' ? item.quantity - item.refundedQuantity : Math.min(item.deliveredQuantity, item.refundedQuantity - item.cancelledQuantity) - item.restockedQuantity;
@@ -166,6 +212,7 @@ async function orderDialog(record) {
       preview.textContent = `本次應退現金：${moneyMinor(amount)}。退款不代表實物已回庫。`;
     }
   }
+  modal.node.querySelectorAll('[data-operation]').forEach(button => button.addEventListener('click', () => { modal.form.elements.namedItem('operation').value = button.dataset.operation; refreshFields(); }));
   modal.form.elements.namedItem('operation')?.addEventListener('change', refreshFields); modal.form.addEventListener('input', updateAmounts); refreshFields();
   modal.node.querySelector('#convertOrder')?.addEventListener('click', async event => {
     if (!confirm('轉成明細模式後可分批取貨及退款，原訂單、付款與稽核紀錄會保留。確定繼續？')) return;
@@ -238,7 +285,10 @@ async function transferDialog() {
 }
 function rowCard(row, index) {
   let title = row.name || row.title || row.productName || row.id, detail = '', actions = [];
-  if (tab === 'orders') { title = row.orderId || row.id; detail = `<p>${e(row.customerName || '')} ${e(row.phone || '')}</p><p>${e(row.productName || '')}</p><p>${e(row.status)}／${e(row.paymentStatus || '未記錄')}／${moneyMinor(Math.round(Number(row.totalAmount || 0) * 100))}</p>`; actions = [['order', '查看／處理訂單']]; }
+  if (tab === 'orders') {
+    const next = row.status === '已下單' && can('orders.edit') ? '備貨完成 →' : ['可取貨', '部分取貨'].includes(row.status) && can('cash.collect') ? (['未收款', '未記錄'].includes(row.paymentStatus || '未記錄') ? '收現金・交貨 →' : '確認交貨 →') : '查看訂單';
+    return `<article class="card card-body retail-record"><div class="order-card-heading"><h3>${e(row.customerName || '未填姓名')}</h3><strong class="order-amount">${moneyMinor(Math.round(Number(row.totalAmount || 0) * 100))}</strong></div><div class="order-badges"><span class="order-badge ${['可取貨', '部分取貨'].includes(row.status) ? 'ready' : row.status === '已下單' ? 'waiting' : ''}">${e(row.status)}</span><span class="order-badge">${e(row.paymentStatus || '未記錄')}</span></div><p class="order-reference">${e(row.orderId || row.id)}</p><div class="order-contact"><a href="tel:${e(String(row.phone || '').replace(/[^0-9+]/g, ''))}" aria-label="撥打 ${e(row.customerName || '客人')} 的電話">${e(row.phone || '未留電話')}</a></div><div class="order-items-preview">${row.items?.length ? row.items.slice(0, 3).map(item => `<div><span>${e(item.name)}</span><span>× ${Number(item.quantity || 0)}</span></div>`).join('') + (row.items.length > 3 ? `<div>還有 ${row.items.length - 3} 項商品</div>` : '') : `<div><span>${e(row.productName || '預訂商品')}</span><span>× ${Number(row.quantity || 0)}</span></div>`}</div><div class="pill-row"><button class="btn record-primary" type="button" data-row="${index}" data-action="order">${next}</button></div></article>`;
+  }
   else if (['products', 'campaigns', 'suppliers', 'coupons', 'announcements', 'wishes'].includes(tab)) {
     detail = tab === 'announcements' ? `<p>${e(row.content)}</p><p>${row.isActive ? '公開' : '隱藏'}</p>` : tab === 'wishes' ? `<p>${row.votes || 0} 票／${row.isAccepted ? '已採納' : '待評估'}</p><p>${e(row.adminReply || row.description || '')}</p>` : tab === 'products' ? `<p>${e(row.variantLabel || row.spec || '')}／${moneyMinor(Math.round(Number(row.price || 0) * 100))}</p><p>預訂 ${Number(row.soldCount || 0)}／${row.stockLimit ? row.stockLimit : '不限量'}；${row.isActive && !row.archivedAt ? '上架' : '下架／封存'}</p>` : tab === 'coupons' ? `<p>${e(row.code)}／已使用 ${row.usedCount || 0} 次／${row.enabled ? '啟用' : '停用'}</p>` : `<p>${e(row.contact || row.pickupLocation || '')}</p><p>${row.enabled === false ? '停用' : '可使用'}</p>`;
     actions = [['edit', '編輯'], ['archive', tab === 'products' ? '封存' : '停用']];
@@ -432,11 +482,11 @@ async function load(reset = true) {
     if (tab === 'stores') { await storesPage(node); return; }
     if (tab === 'reports') { await reportsPage(node); return; }
     if (tab === 'tools') { await toolsPage(node); return; }
-    const page = await retailCall('entity.list', context({ entity: tab, cursor: reset ? null : cursor, search: root.querySelector('#workspaceSearch')?.value || '' }));
+    const page = await retailCall('entity.list', context({ entity: tab, cursor: reset ? null : cursor, search: root.querySelector('#workspaceSearch')?.value || '', ...(tab === 'orders' && orderStatus ? { status: orderStatus } : {}) }));
     if (token !== generation) return;
     rows = [...(reset ? [] : rows), ...page.items]; cursor = page.cursor;
     const creatable = ['products', 'campaigns', 'suppliers', 'coupons', 'announcements', 'purchases', 'stock', 'shifts', 'notifications', 'staff'].includes(tab);
-    node.innerHTML = `<div class="pill-row">${creatable ? `<button class="btn" id="workspaceNew" type="button">${tab === 'shifts' ? '開始收銀班次' : tab === 'stock' ? '建立盤點／異動' : '新增'}</button>` : ''}${tab === 'stock' && stores.length > 1 ? '<button class="btn secondary" id="workspaceTransfer" type="button">門市調貨</button>' : ''}</div><div class="retail-records">${rows.map(rowCard).join('') || '<p class="empty card">目前沒有符合條件的資料。</p>'}</div>${cursor ? '<button class="btn secondary" id="workspaceMore" type="button">載入更多／繼續查找</button>' : ''}`;
+    node.innerHTML = `<div class="workspace-list-toolbar"><p>已載入 ${rows.length} 筆${cursor ? '・還有更多資料' : ''}${tab === 'orders' && orderStatus ? `・${e(orderStatus)}` : ''}</p><div class="pill-row">${creatable ? `<button class="btn" id="workspaceNew" type="button">${tab === 'shifts' ? '開始收銀班次' : tab === 'stock' ? '記錄庫存' : ({ products: '＋ 新增商品', campaigns: '＋ 新增開團', suppliers: '＋ 新增供應商', purchases: '＋ 建立進貨單', announcements: '＋ 新增公告', coupons: '＋ 新增優惠', notifications: '＋ 新增通知', staff: '＋ 新增店員' })[tab] || '新增'}</button>` : ''}${tab === 'stock' && stores.length > 1 ? '<button class="btn secondary" id="workspaceTransfer" type="button">門市調貨</button>' : ''}</div></div><div class="retail-records">${rows.map(rowCard).join('') || `<div class="card workspace-empty"><h3>${tab === 'orders' ? orderStatus ? `沒有${e(orderStatus)}的訂單` : '目前沒有訂單' : '目前沒有符合的資料'}</h3><p>${root.querySelector('#workspaceSearch').value ? '可以換個關鍵字，或清空搜尋再試一次。' : tab === 'orders' ? '客人送出預訂後，會顯示在這裡。' : '新增資料後，就能在這裡查看和管理。'}</p></div>`}</div>${cursor ? '<button class="btn secondary" id="workspaceMore" type="button">載入更多／繼續查找</button>' : ''}`;
     node.querySelector('#workspaceNew')?.addEventListener('click', () => newItem().catch(error => message(error.message, true)));
     node.querySelector('#workspaceTransfer')?.addEventListener('click', () => transferDialog().catch(error => message(error.message, true)));
     node.querySelector('#workspaceMore')?.addEventListener('click', event => { event.target.disabled = true; load(false); });
@@ -449,7 +499,17 @@ async function init() {
   user = await retailCall('session', context({})); storeId = user.activeStoreId;
   stores = (await retailCall('stores.listOwned', context({}))).items;
   const available = tabs.filter(item => can(item[2])); if (!available.some(item => item[0] === tab)) tab = available[0]?.[0] || 'orders';
-  root.innerHTML = `<section class="card card-body retail-stack"><div class="section-head"><div><h1>現金營運工作台</h1><p>${e(signedIn.email || '')}／${e(({ owner: '店主', manager: '主管', cashier: '收銀取貨', purchaser: '商品採購' })[user.role])}</p></div><button class="btn secondary" id="workspaceLogout" type="button">登出</button></div><label>目前門市<select id="workspaceStore"></select></label><div class="pill-row"><button class="btn secondary" id="workspacePending" type="button">待確認操作</button><button class="btn secondary" id="workspaceReload" type="button">重新載入</button></div></section><nav class="retail-tabs" aria-label="營運功能">${available.map(([id, label]) => `<button class="btn secondary inline ${tab === id ? 'active' : ''}" type="button" data-tab="${id}">${label}</button>`).join('')}</nav><p id="workspaceNotice" class="notice" role="status"></p><form id="workspaceSearchForm" class="retail-search"><label>搜尋目前功能<input id="workspaceSearch" type="search" placeholder="訂單、商品、姓名或手機"></label><button class="btn secondary" type="submit">搜尋</button></form><div id="workspaceContent" class="retail-stack"></div>`;
+  const primary = ['orders', 'products', 'purchases', 'shifts'];
+  const groups = [
+    ['訂單與客人', ['requests', 'notifications', 'customers', 'wishes']],
+    ['商品與行銷', ['stock', 'campaigns', 'suppliers', 'announcements', 'coupons']],
+    ['報表與設定', ['reports', 'settings', 'staff', 'stores', 'privacy', 'tools']]
+  ];
+  const navButton = ([id, label], icon = false) => `<button class="workspace-nav-button ${tab === id ? 'active' : ''}" type="button" data-tab="${id}">${icon ? navIcon(id) : ''}<span>${e(label)}</span></button>`;
+  root.innerHTML = `<aside class="workspace-sidebar"><label class="workspace-store"><span>目前門市</span><select id="workspaceStore" aria-label="切換門市"></select></label><nav aria-label="店家功能"><div class="workspace-primary-nav">${available.filter(item => primary.includes(item[0])).sort((left, right) => primary.indexOf(left[0]) - primary.indexOf(right[0])).map(item => navButton(item, true)).join('')}</div><details class="workspace-more" ${matchMedia('(min-width:761px)').matches || !primary.includes(tab) ? 'open' : ''}><summary>更多功能</summary>${groups.map(([label, ids]) => { const items = available.filter(item => ids.includes(item[0])); return items.length ? `<div class="workspace-menu-group"><h3>${label}</h3>${items.map(item => navButton(item)).join('')}</div>` : ''; }).join('')}<div class="workspace-account"><span>${e(signedIn.email || '')}<br>${e(({ owner: '店主', manager: '主管', cashier: '收銀取貨', purchaser: '商品採購' })[user.role] || '')}</span><button id="workspaceLogout" type="button">登出後台</button></div></details></nav></aside><section class="workspace-main"><header class="workspace-heading"><div><p class="eyebrow">今天的店務</p><h1 id="workspaceTitle"></h1><p id="workspaceDescription"></p></div><div class="workspace-utilities"><button class="btn secondary" id="workspaceReload" type="button">重新整理</button><button class="btn secondary" id="workspacePending" type="button">未確認的操作</button></div></header><p id="workspaceNotice" class="notice" role="status"></p><form id="workspaceSearchForm" class="retail-search"><label><span id="workspaceSearchLabel">找客人的訂單</span><input id="workspaceSearch" type="search" placeholder="客人姓名、手機或訂單編號"></label><button class="btn" type="submit">搜尋</button></form><div id="orderFilters" class="order-filters" role="group" aria-label="依訂單狀態篩選">${[['', '全部'], ['已下單', '待備貨'], ['可取貨', '待取貨'], ['部分取貨', '部分取貨'], ['已取貨', '已完成'], ['已取消', '已取消']].map(([status, label]) => `<button type="button" data-order-status="${status}" aria-pressed="${status === orderStatus}">${label}</button>`).join('')}</div><div id="workspaceContent" class="retail-stack"></div></section>`;
+  document.querySelector('#ownerShopLink').href = commerceConfig.publicSiteBaseUrl || 'https://lalalalala1357.github.io/community-shop/';
+  syncWorkspaceHeading();
+
   updateStoreSelect();
   root.querySelector('#workspaceStore').addEventListener('change', event => { const url = new URL(location.href); url.searchParams.set('store', event.target.value); location.href = url.href; });
   root.querySelector('#workspaceLogout').addEventListener('click', async () => { await signOut(auth); location.replace(`admin-login.html${useEmulators ? '?emulator=1' : ''}`); });
@@ -457,10 +517,12 @@ async function init() {
   root.querySelector('#workspaceReload').addEventListener('click', () => load(true));
   root.querySelector('#workspaceSearchForm').addEventListener('submit', event => { event.preventDefault(); load(true); });
   root.querySelectorAll('[data-tab]').forEach(button => button.addEventListener('click', () => {
-    tab = button.dataset.tab; root.querySelectorAll('[data-tab]').forEach(item => item.classList.toggle('active', item === button));
+    tab = button.dataset.tab; orderStatus = ''; syncWorkspaceHeading();
+    if (matchMedia('(max-width:760px)').matches) root.querySelector('.workspace-more').open = false;
     const url = new URL(location.href); url.searchParams.set('view', tab); url.searchParams.set('store', storeId); history.replaceState(null, '', url);
     root.querySelector('#workspaceSearch').value = ''; message(''); load(true);
   }));
+  root.querySelectorAll('[data-order-status]').forEach(button => button.addEventListener('click', () => { orderStatus = button.dataset.orderStatus; syncWorkspaceHeading(); load(true); }));
   await load(true);
 }
 init().catch(error => { root.innerHTML = `<p class="notice" role="alert">${e(error.message || '無法開啟營運工作台')}</p><a class="btn secondary" href="admin-login.html${useEmulators ? '?emulator=1' : ''}">返回登入</a>`; });
